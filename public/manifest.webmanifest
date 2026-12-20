@@ -1,0 +1,19 @@
+{
+  "name": "내 보유 카드 혜택 · 실적 대시보드",
+  "short_name": "카드혜택대시보드",
+  "description": "보유 카드 약관 검증 혜택 검색, 상품권 실적 관리, 뱅크샐러드 엑셀 및 Gmail·안드로이드 푸시 자동화 연동",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#1e293b",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import officeCrypto from 'officecrypto-tool';
+import { INITIAL_CARDS } from '../src/data/cardsMaster.js';
+import { parseBanksaladWorkbookBytes } from '../src/utils/banksaladParser.js';
+import {
+  analyzeBanksaladTransactions,
+  applyPeriodicResets,
+  evaluateCardForQueryAndAmount,
+  makeTxKey
+} from '../src/utils/calculatorEngine.js';
+import {
+  generateBenefitCoachInsights,
+  generatePostTheMorePlan,
+  generateSangtechPlan
+} from '../src/utils/insightsEngine.js';
+import { parseKoreanCardNotification } from '../src/utils/pushParser.js';
+
+const REAL_XLSX_PATH =
+  process.env.BANKSALAD_XLSX_PATH ||
+  path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity',
+    'brain',
+    '911868b0-5477-48dc-a447-32ed3b1e9836',
+    '.user_uploaded',
+    'media_1797771602627_1878a72f.xlsx'
+  );
+
+async function runVerification() {
+  console.log('1. 보유 카드 15종 & 구 삼성 SFC 4 V3(아웃백 10% · 빕스 20%) 정정 검증...');
+  assert.equal(INITIAL_CARDS.length, 15);
+  const sfc = INITIAL_CARDS.find((c) => c.id === 'samsung-sfc4-v3');
+  const sfcVips = evaluateCardForQueryAndAmount(
+    sfc,
+    { targetTier: 300000, benefitUsage: {} },
+    '빕스',
+    70260
+  );
+  assert.equal(sfcVips.estValue, 14052, '구 SFC 4 V3 빕스 20% 예상 혜택 14,052원 확인');
+
+  console.log('2. 실제 뱅크샐러드 엑셀 파싱 & 암호화 복호화 검증...');
+  const rawBuf = await fs.readFile(REAL_XLSX_PATH);
+  const encryptedBuf = await officeCrypto.encrypt(rawBuf, { password: '861014' });
+  const decParsed = await parseBanksaladWorkbookBytes(new Uint8Array(encryptedBuf), '861014');
+  assert.ok(decParsed.rows.length > 700);
+
+  console.log('3. 카카오페이 간편결제 -> KB국민 nori 체크카드 기본 매핑 & 건별 오버라이드 & 푸시 역추적 검증...');
+  const mockState = {
+    cardStates: Object.fromEntries(
+      INITIAL_CARDS.map((c) => [
+        c.id,
+        {
+          targetTier: c.defaultTargetTier,
+          countGiftCardInParser: c.giftCard.countGiftCardInParser,
+          benefitUsage: {}
+        }
+      ])
+    ),
+    customMethodMap: {
+      '카카오페이 간편결제': 'kb-nori-old'
+    },
+    txCardOverrides: {},
+    realtimePushTxs: []
+  };
+
+  const analysis1 = analyzeBanksaladTransactions(
+    decParsed.rows,
+    INITIAL_CARDS,
+    mockState,
+    '2026-12-20T21:00:00+09:00'
+  );
+  // 카카오페이 간편결제가 노리 체크카드로 기본 매핑되어 11월/12월 노리 실적이 정상 합산되었는지 확인
+  const noriSum1 = analysis1.summaryByCard['kb-nori-old'];
+  assert.ok(
+    noriSum1.currentRecognizedSpend > 700000,
+    `카카오페이 합산 후 노리체크 12월 인정 실적 확인 (${noriSum1.currentRecognizedSpend})`
+  );
+
+  // 특정 카카오페이 거래 1건을 '더나은 체크카드'로 개별 지정(txCardOverrides) 시 즉시 분리되는지 확인
+  const sampleKakaoTx = decParsed.rows.find(
+    (r) => r.method === '카카오페이 간편결제' && r.date === '2026-12-19' && r.merchant.includes('텐퍼센트커피')
+  );
+  assert.ok(sampleKakaoTx, '샘플 카카오페이 거래 존재 확인');
+  mockState.txCardOverrides[makeTxKey(sampleKakaoTx)] = 'mg-the-naeun';
+
+  const analysis2 = analyzeBanksaladTransactions(
+    decParsed.rows,
+    INITIAL_CARDS,
+    mockState,
+    '2026-12-20T21:00:00+09:00'
+  );
+  assert.equal(
+    analysis2.summaryByCard['kb-nori-old'].currentRecognizedSpend,
+    noriSum1.currentRecognizedSpend - 7700,
+    '개별 카드 변경 시 노리체크에서 7,700원이 차감되어야 함'
+  );
+  assert.equal(
+    analysis2.summaryByCard['mg-the-naeun'].currentRecognizedSpend,
+    analysis1.summaryByCard['mg-the-naeun'].currentRecognizedSpend + 7700,
+    '개별 카드 변경 시 더나은 체크에 7,700원이 합산되어야 함'
+  );
+
+  console.log('4. 혜택 누수 · 결제방식 교정 코치(2번) 검증...');
+  const coach = generateBenefitCoachInsights(decParsed.rows, INITIAL_CARDS, mockState, analysis2);
+  assert.ok(
+    coach.insights.some((x) => x.merchant.includes('구글플레이')),
+    'JADE Classic 구글플레이_TOSS 인앱/간편결제 함정이 감지되어야 함'
+  );
+  assert.ok(
+    coach.insights.some((x) => x.merchant.includes('빕스')),
+    '빕스 아주대점 카카오페이->노리체크(1만원 한도) 대비 구 SFC 4 V3/CJ카드(14,052원) 추가 절약 안내가 감지되어야 함'
+  );
+  console.log(`   -> 코치 감지 ${coach.insights.length}건, 추가 절약 가능액 +${coach.totalPotentialGain.toLocaleString()}원`);
+
+  console.log('5. 신한 더모아(01/27 만료) 졸업 재배치 플래너(3번) & 상테크 계산기(4번) 검증...');
+  const themorePlan = generatePostTheMorePlan(decParsed.rows);
+  assert.equal(themorePlan.migrationRoutes.length, 5);
+  assert.ok(themorePlan.totalSpend > 800000, '11월 더모아 지출 분석 확인');
+
+  const sangtech = generateSangtechPlan(INITIAL_CARDS, mockState, analysis2, 46550);
+  assert.ok(sangtech.items.length >= 5, '상품권 실적 인정 카드 목록 생성 확인');
+
+  console.log('6. 안드로이드 실시간 결제 푸시 파서(5번) 검증...');
+  const p1 = parseKoreanCardNotification(
+    {
+      app: 'KB스타알림',
+      text: '[KB국민체크] 유*기님 12/21 12:35 14,500원 스타벅스 승인 누적 512,000원'
+    },
+    INITIAL_CARDS
+  );
+  assert.equal(p1.cardId, 'kb-nori-old');
+  assert.equal(p1.amount, -14500);
+  assert.ok(p1.merchant.includes('스타벅스'));
+
+  const p2 = parseKoreanCardNotification(
+    {
+      app: '새마을금고',
+      text: '체크카드승인 18,500원 일시불 12/21 14:10 쿠팡 주식회사'
+    },
+    INITIAL_CARDS
+  );
+  assert.equal(p2.cardId, 'mg-the-naeun');
+  assert.equal(p2.amount, -18500);
+
+  console.log('7. 다중 주기(일간/월간/연간) 자동 리셋 검증...');
+  mockState.lastDateKey = '2026-12-20';
+  mockState.lastMonthKey = '2026-12';
+  mockState.lastYearKey = '2026';
+  const resetRes = applyPeriodicResets(
+    mockState,
+    INITIAL_CARDS,
+    new Date('2027-01-01T00:01:00')
+  );
+  assert.equal(resetRes.resetFlags.resetMonthly, true);
+  assert.equal(resetRes.resetFlags.resetYearly, true);
+
+  console.log('\n✅ 전체 7대 핵심 기능 자동 검증 테스트 100% 통과!');
+}
+
+runVerification().catch((err) => {
+  console.error('검증 실패:', err);
+  process.exit(1);
+});

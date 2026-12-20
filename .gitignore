@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+.env.*
+# 개인 실제 거래내역 시드 파일은 공개 GitHub 저장소에 절대 커밋되지 않도록 차단 (방식 B Google Drive로만 비공개 동기화)
+src/data/localSeed.private.js
+src/data/sampleTransactions.js
