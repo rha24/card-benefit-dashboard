@@ -269,7 +269,10 @@ function ingestRawPushItems(rawQueue) {
   return added;
 }
 
-function persistState(triggerCloud = true) {
+function persistState(triggerCloud = true, markLocalEdit = true) {
+  if (triggerCloud && markLocalEdit) {
+    appState.localUpdatedAt = new Date().toISOString();
+  }
   saveLocalState(appState);
   if (triggerCloud && cloudConfig.webAppUrl) {
     uiState.syncStatusText = '☁️ 동기화 중...';
@@ -277,8 +280,12 @@ function persistState(triggerCloud = true) {
     clearTimeout(cloudPushTimer);
     cloudPushTimer = setTimeout(async () => {
       try {
-        await pushStateToCloud(cloudConfig, appState);
-        uiState.syncStatusText = '☁️ 클라우드 동기화됨';
+        const res = await pushStateToCloud(cloudConfig, appState);
+        if (res?.updatedAt && !appState.localUpdatedAt) {
+          appState.localUpdatedAt = res.updatedAt;
+          saveLocalState(appState);
+        }
+        uiState.syncStatusText = '☁️ Google Drive 동기화됨';
         uiState.syncStatusKind = 'synced';
         updateSyncBadgeDom();
       } catch {
@@ -319,29 +326,31 @@ async function syncWithCloudAndGmail(manualTrigger = false) {
     return;
   }
   uiState.isBusy = true;
-  uiState.syncStatusText = '🔄 Gmail·푸시 동기화 중...';
+  uiState.syncStatusText = '🔄 Drive·Gmail 동기화 중...';
   updateSyncBadgeDom();
 
   try {
     const res = await fetchCloudStateAndMailMeta(cloudConfig);
+    const remoteTime = res.state?.localUpdatedAt || res.updatedAt || '';
+    const localTime = appState.localUpdatedAt || '';
+    let pulledFromCloud = false;
 
-    if (res.state && res.state.cardStates && !appState.lastCloudPulledAt) {
+    // 1. 클라우드(다른 기기: 모바일 또는 PC) 데이터가 로컬보다 최신이거나 새 기기 첫 연결인 경우 안전하게 불러오기
+    if (res.state && res.state.cardStates && (!localTime || (remoteTime && remoteTime > localTime))) {
       appState = {
         ...appState,
         ...res.state,
-        storedTransactions: res.state.storedTransactions?.length
-          ? res.state.storedTransactions
-          : appState.storedTransactions,
-        lastCloudPulledAt: new Date().toISOString()
+        localUpdatedAt: remoteTime || new Date().toISOString()
       };
       const cards = getAllActiveCards();
       appState = applyPeriodicResets(appState, cards, new Date()).state;
+      pulledFromCloud = true;
     }
 
-    // 1. 안드로이드 실시간 결제 푸시 큐 반영
+    // 2. 안드로이드 실시간 결제 푸시 큐 반영
     const newPushCount = ingestRawPushItems(res.pushQueue || []);
 
-    // 2. Gmail 새 뱅크샐러드 첨부파일 자동 감지 및 복호화
+    // 3. Gmail 새 뱅크샐러드 첨부파일 자동 감지 및 복호화
     if (res.latestMail && res.latestMail.messageId) {
       const isNewMail = res.latestMail.messageId !== appState.lastGmailMessageId;
       if (isNewMail) {
@@ -358,7 +367,7 @@ async function syncWithCloudAndGmail(manualTrigger = false) {
         applyAnalysisToState(appState, cards, analysis, cloudConfig.applyMode || 'both');
         appState.lastGmailMessageId = att.messageId;
         appState.lastExcelSyncedAt = `Gmail 자동반영 (${att.date.slice(5, 16)})`;
-        persistState(true);
+        persistState(true, true);
         renderApp();
         showToast(`📧 Gmail 뱅크샐러드(${parsed.rows.length}건) 자동 반영 완료!`);
         uiState.isBusy = false;
@@ -366,16 +375,23 @@ async function syncWithCloudAndGmail(manualTrigger = false) {
       }
     }
 
-    await pushStateToCloud(cloudConfig, appState);
-    uiState.syncStatusText = '☁️ 클라우드·Gmail 최신';
+    // 4. 로컬에 더 최신 변경분이나 신규 푸시 반영분이 있을 때만 클라우드로 업로드 (빈 새 기기가 기존 데이터를 덮어쓰지 않도록 보호)
+    if (newPushCount > 0 || (!pulledFromCloud && (localTime > remoteTime || !res.state))) {
+      if (!appState.localUpdatedAt) appState.localUpdatedAt = new Date().toISOString();
+      await pushStateToCloud(cloudConfig, appState);
+    }
+
+    uiState.syncStatusText = '☁️ PC·모바일 Drive 동기화됨';
     uiState.syncStatusKind = 'synced';
     saveLocalState(appState);
     renderApp();
-    if (manualTrigger || newPushCount > 0) {
+    if (manualTrigger || newPushCount > 0 || pulledFromCloud) {
       showToast(
         newPushCount > 0
           ? `📲 실시간 푸시 결제 ${newPushCount}건이 자동 반영되었습니다!`
-          : '클라우드 동기화 완료! (새 뱅크샐러드 메일 없음)'
+          : pulledFromCloud
+            ? '☁️ 다른 기기에서 저장한 최신 데이터를 불러왔습니다!'
+            : '☁️ Google Drive 동기화 완료!'
       );
     }
   } catch (err) {
@@ -1043,6 +1059,7 @@ function renderSyncModalHtml(cards, analysis) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary" data-action="save-cloud-cfg">설정 저장 및 즉시 동기화</button>
         <button type="button" class="btn" data-action="copy-gas-code">📋 통합 Apps Script 코드 복사</button>
+        ${cloudConfig.webAppUrl ? `<button type="button" class="btn btn-soft" data-action="copy-mobile-sync-link">📱 다른 기기(모바일) 원클릭 연결링크 복사</button>` : ''}
       </div>
 
       <div class="detail-box">
@@ -1626,8 +1643,8 @@ function renderApp() {
         </div>
         <div class="summary-tile" style="cursor:pointer;" data-action="open-sync-modal">
           <div class="label">데이터 · 실시간푸시</div>
-          <div class="val" style="font-size:0.86rem;">${appState.lastExcelSyncedAt || (appState.realtimePushTxs?.length ? '📲 푸시 연동' : '대기중') ? '✅ 반영됨' : '대기중'}</div>
-          <div class="sub">${escapeHtml(appState.lastExcelSyncedAt || '터치하여 엑셀/Gmail 연동')}</div>
+          <div class="val" style="font-size:0.86rem;">${appState.lastExcelSyncedAt ? '✅ 반영됨' : appState.realtimePushTxs?.length ? '📲 푸시 연동' : '연동 대기중'}</div>
+          <div class="sub">${escapeHtml(appState.lastExcelSyncedAt || (cloudConfig.webAppUrl ? 'Google Drive 연결됨' : '터치하여 Drive/엑셀 연동'))}</div>
         </div>
       </section>
 
@@ -2322,6 +2339,26 @@ document.addEventListener('click', async (e) => {
       showToast('📋 통합 Google Apps Script 코드가 복사되었습니다!');
       break;
 
+    case 'copy-mobile-sync-link': {
+      if (!cloudConfig.webAppUrl) {
+        showToast('먼저 웹앱 URL을 저장해 주세요.');
+        break;
+      }
+      const payload = btoa(
+        encodeURIComponent(
+          JSON.stringify({
+            u: cloudConfig.webAppUrl,
+            t: cloudConfig.secretToken || '',
+            p: cloudConfig.excelPassword || ''
+          })
+        )
+      );
+      const shareUrl = `${location.origin}${location.pathname}#sync=${payload}`;
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('📱 모바일 원클릭 연결 링크 복사 완료! (카톡 나에게 보내기로 폰에서 여세요)');
+      break;
+    }
+
     case 'save-cloud-cfg': {
       const urlVal = document.getElementById('cloud-url-input')?.value.trim() || '';
       const tokenVal = document.getElementById('cloud-token-input')?.value.trim() || '';
@@ -2429,9 +2466,36 @@ document.addEventListener('visibilitychange', () => {
       appState = res.state;
       persistState(true);
       renderApp();
+    } else if (uiState.isUnlocked && cloudConfig.webAppUrl) {
+      syncWithCloudAndGmail(false);
     }
   }
 });
+
+// 모바일 원클릭 동기화 해시(#sync=...) 자동 감지 및 주소창 즉시 클린 처리
+(function consumeSyncHashOnBoot() {
+  if (location.hash && location.hash.startsWith('#sync=')) {
+    try {
+      const encoded = location.hash.slice('#sync='.length);
+      const obj = JSON.parse(decodeURIComponent(atob(encoded)));
+      if (obj?.u) {
+        cloudConfig = {
+          ...cloudConfig,
+          webAppUrl: obj.u,
+          secretToken: obj.t || '',
+          excelPassword: obj.p || '',
+          autoCheckGmailOnOpen: true
+        };
+        saveCloudConfig(cloudConfig);
+        uiState.syncStatusText = '☁️ Drive 연결됨';
+        uiState.syncStatusKind = 'cloud';
+      }
+    } catch (e) {
+      console.warn('동기화 링크 파싱 오류:', e);
+    }
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+  }
+})();
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
