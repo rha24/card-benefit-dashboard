@@ -1059,7 +1059,7 @@ function renderSyncModalHtml(cards, analysis) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary" data-action="save-cloud-cfg">설정 저장 및 즉시 동기화</button>
         <button type="button" class="btn" data-action="copy-gas-code">📋 통합 Apps Script 코드 복사</button>
-        ${cloudConfig.webAppUrl ? `<button type="button" class="btn btn-soft" data-action="copy-mobile-sync-link">📱 다른 기기(모바일) 원클릭 연결링크 복사</button>` : ''}
+        <button type="button" class="btn btn-soft" data-action="copy-mobile-sync-link">📱 다른 기기(모바일) 원클릭 연결링크 복사</button>
       </div>
 
       <div class="detail-box">
@@ -2340,10 +2340,25 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'copy-mobile-sync-link': {
-      if (!cloudConfig.webAppUrl) {
-        showToast('먼저 웹앱 URL을 저장해 주세요.');
+      const typedUrl = document.getElementById('cloud-url-input')?.value.trim();
+      const typedToken = document.getElementById('cloud-token-input')?.value.trim();
+      const typedPw = document.getElementById('cloud-pw-input')?.value;
+
+      const finalUrl = typedUrl || cloudConfig.webAppUrl || '';
+      if (!finalUrl) {
+        showToast('위 칸에 Google Apps Script 웹앱 URL을 먼저 입력해 주세요.');
+        document.getElementById('cloud-url-input')?.focus();
         break;
       }
+      // 입력 칸에 적어둔 값이 있으면 함께 자동 저장
+      cloudConfig = {
+        ...cloudConfig,
+        webAppUrl: finalUrl,
+        secretToken: typedToken !== undefined ? typedToken : cloudConfig.secretToken || '',
+        excelPassword: typedPw !== undefined ? typedPw : cloudConfig.excelPassword || ''
+      };
+      saveCloudConfig(cloudConfig);
+
       const payload = btoa(
         encodeURIComponent(
           JSON.stringify({
