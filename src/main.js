@@ -73,7 +73,9 @@ let uiState = {
   txTabByCard: {},
   activeModal: null, // 'sync' | 'coach' | 'sangtech' | 'themore' | 'security' | 'addCard' | 'editCard' | null
   syncTab: 'upload', // 'upload' | 'mapping' | 'cloud' | 'push'
-  simplePayFilterMethod: '카카오페이 간편결제',
+  simplePayFilterMethod: 'ALL',
+  simplePayUnassignedOnly: false,
+  selectedSimplePayKeys: new Set(),
   sangtechUnitPrice: 46550,
   editingCardId: null,
   syncStatusText: cloudConfig.webAppUrl ? '☁️ 클라우드 연결됨' : '📱 로컬 자동저장',
@@ -111,7 +113,7 @@ function buildDefaultState() {
     };
   }
   return {
-    version: 2,
+    version: 3,
     lastYearKey: yearKey,
     lastMonthKey: monthKey,
     lastDateKey: dateKey,
@@ -121,11 +123,9 @@ function buildDefaultState() {
     customCards: [],
     deletedCardIds: [],
     cardOverrides: {},
-    // 사용자 확인 반영: 카카오페이 간편결제는 기본 KB국민 nori 체크카드(구형)로 자동 매핑
-    customMethodMap: {
-      '카카오페이 간편결제': 'kb-nori-old'
-    },
-    txCardOverrides: {}, // 개별 거래(txKey)별 실제 결제카드 오버라이드 영구 기억
+    // 간편결제(카카오페이/네이버페이/토스/페이코)는 특정 카드 고정 없이 건별로 모든 보유 카드 자유 선택 가능
+    customMethodMap: {},
+    txCardOverrides: {}, // 개별 거래(txKey)별 실제 결제카드 선택 내역 영구 기억
     realtimePushTxs: [], // 안드로이드 실시간 결제 푸시 내역
     processedPushIds: [],
     dismissedCoachIds: [],
@@ -158,8 +158,9 @@ function createOrRestoreState() {
   }
 
   if (!loaded.customMethodMap) loaded.customMethodMap = {};
-  if (!loaded.customMethodMap['카카오페이 간편결제']) {
-    loaded.customMethodMap['카카오페이 간편결제'] = 'kb-nori-old';
+  // 이전 버전(v2)에서 자동 고정되었던 '카카오페이 간편결제 -> 노리체크' 강제 매핑 해제 마이그레이션
+  if ((loaded.version || 1) < 3 && loaded.customMethodMap['카카오페이 간편결제'] === 'kb-nori-old') {
+    delete loaded.customMethodMap['카카오페이 간편결제'];
   }
   if (!loaded.txCardOverrides) loaded.txCardOverrides = {};
   if (!loaded.realtimePushTxs) loaded.realtimePushTxs = [];
@@ -191,8 +192,8 @@ function createOrRestoreState() {
   const resetRes = applyPeriodicResets(loaded, cards, new Date());
   loaded = resetRes.state;
 
-  if ((isFirstInit || loaded.version < 2) && loaded.storedTransactions?.length) {
-    loaded.version = 2;
+  if ((isFirstInit || (loaded.version || 1) < 3) && loaded.storedTransactions?.length) {
+    loaded.version = 3;
     const analysis = analyzeBanksaladTransactions(loaded.storedTransactions, cards, loaded);
     applyAnalysisToState(loaded, cards, analysis, 'both');
     if (!loaded.lastExcelSyncedAt) {
@@ -859,72 +860,42 @@ function renderSyncModalHtml(cards, analysis) {
   } else if (tab === 'mapping') {
     const unmapped = analysis.unmappedMethods || [];
     const mappedEntries = Object.entries(appState.customMethodMap || {});
-    const spMethods = Array.from(
-      new Set((analysis.simplePayTxs || []).map((t) => t.method))
-    );
-    const activeSpMethod = spMethods.includes(uiState.simplePayFilterMethod)
-      ? uiState.simplePayFilterMethod
-      : spMethods[0] || '';
-    const spFiltered = (analysis.simplePayTxs || [])
-      .filter((t) => t.method === activeSpMethod)
-      .slice(0, 60);
+    const allSpTxs = analysis.simplePayTxs || [];
+    const spMethods = Array.from(new Set(allSpTxs.map((t) => t.method)));
+    const activeSpMethod =
+      uiState.simplePayFilterMethod === 'ALL' || spMethods.includes(uiState.simplePayFilterMethod)
+        ? uiState.simplePayFilterMethod
+        : 'ALL';
+
+    const spFiltered = allSpTxs
+      .filter((t) => (activeSpMethod === 'ALL' ? true : t.method === activeSpMethod))
+      .filter((t) => (uiState.simplePayUnassignedOnly ? !t.resolvedCardId : true))
+      .slice(0, 80);
+
+    const unassignedCount = allSpTxs.filter((t) => !t.resolvedCardId).length;
+    const selectedCnt = uiState.selectedSimplePayKeys.size;
 
     bodyContent = `
       <div style="font-size:0.78rem;color:var(--text-sub);background:#eff6ff;border:1px solid #bfdbfe;padding:10px 12px;border-radius:10px;">
-        💡 <strong>간편결제 3중 해결 완료:</strong><br/>
-        ① <strong>카카오페이 간편결제 → KB국민 nori 체크카드(구형)</strong> 기본 연결 적용됨!<br/>
-        ② 특정 거래만 다른 카드(예: 더나은 체크)로 결제했다면 아래 <strong>[건별 실제 결제카드 변경]</strong>에서 1탭으로 분리할 수 있으며 새 엑셀을 다시 올려도 영구 기억됩니다.<br/>
-        ③ <strong>[③ 안드로이드 푸시]</strong>를 켜두면 카드사 승인 알림과 시간·금액을 대조해 실제 결제카드를 자동 역추적합니다.
+        💡 <strong>간편결제 전 카드 자유 배정 (특정 카드 고정 없음):</strong><br/>
+        카카오페이·네이버페이·토스·페이코는 결제할 때마다 등록된 여러 카드 중 아무 카드나 선택해 결제하므로 기본 고정 카드를 두지 않습니다.<br/>
+        • 아래 목록에서 <strong>건별로 실제 사용한 카드(${cards.length}종 전체 선택 가능)</strong>를 지정하거나, 여러 건을 체크해 원하는 카드로 <strong>일괄 배정</strong>할 수 있습니다.<br/>
+        • <strong>[③ 실시간푸시]</strong>를 켜두면 카드사 승인 알림과 시간·금액을 대조해 그날 실제 결제한 카드로 자동 배정됩니다.
       </div>
 
       ${
-        mappedEntries.length > 0
-          ? `<div class="detail-box">
-              <h4>간편결제 기본 연결카드 설정</h4>
-              ${mappedEntries
-                .map(([mName, cid]) => {
-                  const cName =
-                    cid === '__ignore__'
-                      ? '제외(무시)'
-                      : cards.find((c) => c.id === cid)?.name || cid;
-                  return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;padding:4px 0;">
-                    <span><strong>${escapeHtml(mName)}</strong> → <strong style="color:var(--primary);">${escapeHtml(cName)}</strong></span>
-                    <button type="button" class="mini-act-btn" data-action="remove-method-map" data-method="${escapeHtml(mName)}">변경/해제</button>
-                  </div>`;
-                })
-                .join('')}
-            </div>`
-          : ''
-      }
-
-      ${unmapped
-        .map(
-          (u) => `
-        <div class="detail-box" style="background:#fff;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div>
-              <div style="font-weight:800;font-size:0.83rem;">미지정: ${escapeHtml(u.method)} (${u.count}건)</div>
-              <div style="font-size:0.72rem;color:var(--text-sub);">
-                당월 ${formatWon(u.currentMonthAmount)} · 전월 ${formatWon(u.prevMonthAmount)}
-              </div>
-            </div>
-            <select class="form-select" style="font-size:0.77rem;padding:6px 8px;max-width:205px;" data-action="map-method" data-method="${escapeHtml(u.method)}">
-              <option value="">기본 연결카드 선택...</option>
-              <option value="__ignore__">🚫 계좌/현금성 (실적 제외)</option>
-              ${cards.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('')}
-            </select>
-          </div>
-        </div>`
-        )
-        .join('')}
-
-      ${
-        spMethods.length > 0
-          ? `<div class="detail-box">
+        allSpTxs.length > 0
+          ? `<div class="detail-box" style="background:#fff;">
               <h4>
-                <span>🔍 간편결제 건별 실제 카드 변경 (${Object.keys(appState.txCardOverrides || {}).length}건 개별지정됨)</span>
+                <span>💳 간편결제 내역 카드 자유 배정 (미배정 ${unassignedCount}건 / 개별지정 ${Object.keys(appState.txCardOverrides || {}).length}건)</span>
+                <label class="graduated-toggle" style="font-size:0.71rem;">
+                  <input type="checkbox" data-action="toggle-sp-unassigned" ${uiState.simplePayUnassignedOnly ? 'checked' : ''} />
+                  미배정만 보기
+                </label>
               </h4>
-              <div class="chip-scroll" style="padding-top:2px;margin-bottom:6px;">
+
+              <div class="chip-scroll" style="padding-top:2px;margin-bottom:8px;">
+                <button type="button" class="preset-btn ${activeSpMethod === 'ALL' ? 'active' : ''}" data-action="filter-sp-method" data-method="ALL">전체 (${allSpTxs.length})</button>
                 ${spMethods
                   .map(
                     (m) =>
@@ -932,35 +903,96 @@ function renderSyncModalHtml(cards, analysis) {
                   )
                   .join('')}
               </div>
-              <div class="tx-mini-list" style="max-height:220px;">
-                ${spFiltered
-                  .map(
-                    (tx) => `
-                  <div class="tx-row">
-                    <div style="min-width:0;flex:1;">
-                      <strong>${escapeHtml(tx.date.slice(5))}</strong> ${escapeHtml(tx.merchant)}
-                      ${tx.hasManualOverride ? `<span class="badge badge-blue" style="font-size:0.63rem;padding:1px 4px;">개별지정</span>` : ''}
-                    </div>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <strong>${formatWon(tx.spend)}</strong>
-                      <select class="form-select" style="font-size:0.72rem;padding:3px 5px;max-width:130px;" data-action="override-tx-card" data-txkey="${escapeHtml(tx.txKey)}">
-                        <option value="">기본매핑 따름</option>
-                        <option value="__ignore__" ${appState.txCardOverrides?.[tx.txKey] === '__ignore__' ? 'selected' : ''}>🚫 실적 제외</option>
-                        ${cards
-                          .map(
-                            (c) =>
-                              `<option value="${escapeHtml(c.id)}" ${tx.resolvedCardId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
-                          )
-                          .join('')}
-                      </select>
-                    </div>
-                  </div>`
-                  )
-                  .join('')}
+
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--surface-subtle);padding:7px 9px;border-radius:8px;border:1px solid var(--border);margin-bottom:8px;">
+                <button type="button" class="mini-act-btn" data-action="toggle-select-visible-sp">화면 목록 전체선택</button>
+                <span style="font-size:0.73rem;font-weight:700;color:var(--text-sub);">선택 ${selectedCnt}건 →</span>
+                <select id="batch-sp-card-select" class="form-select" style="font-size:0.75rem;padding:4px 7px;flex:1;min-width:150px;">
+                  <option value="">일괄 배정할 카드 선택 (${cards.length}종 전체)...</option>
+                  <option value="__clear__">🔄 미배정(초기화)으로 변경</option>
+                  <option value="__ignore__">🚫 포인트/머니/계좌 (실적 제외)</option>
+                  ${cards.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.issuer)})</option>`).join('')}
+                </select>
+                <button type="button" class="btn btn-primary btn-sm" data-action="apply-batch-sp-card">일괄 적용</button>
+              </div>
+
+              <div class="tx-mini-list" style="max-height:260px;">
+                ${
+                  spFiltered.length === 0
+                    ? `<div style="padding:14px;text-align:center;font-size:0.76rem;color:var(--green);font-weight:700;">표시할 미배정 간편결제 내역이 없습니다.</div>`
+                    : spFiltered
+                        .map(
+                          (tx) => `
+                        <div class="tx-row">
+                          <label style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;cursor:pointer;">
+                            <input type="checkbox" data-action="check-sp-tx" data-txkey="${escapeHtml(tx.txKey)}" ${uiState.selectedSimplePayKeys.has(tx.txKey) ? 'checked' : ''} />
+                            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">
+                              <strong>${escapeHtml(tx.date.slice(5))}</strong>
+                              <span class="badge badge-gray" style="font-size:0.63rem;padding:1px 4px;">${escapeHtml(tx.method.replace(' 간편결제', ''))}</span>
+                              ${escapeHtml(tx.merchant)}
+                            </span>
+                          </label>
+                          <div style="display:flex;align-items:center;gap:6px;">
+                            <strong style="white-space:nowrap;">${formatWon(tx.spend)}</strong>
+                            <select class="form-select" style="font-size:0.72rem;padding:3px 5px;max-width:145px;" data-action="override-tx-card" data-txkey="${escapeHtml(tx.txKey)}">
+                              <option value="" ${!tx.resolvedCardId && appState.txCardOverrides?.[tx.txKey] !== '__ignore__' ? 'selected' : ''}>미배정 (카드 선택)</option>
+                              <option value="__ignore__" ${appState.txCardOverrides?.[tx.txKey] === '__ignore__' ? 'selected' : ''}>🚫 실적 제외</option>
+                              ${cards
+                                .map(
+                                  (c) =>
+                                    `<option value="${escapeHtml(c.id)}" ${tx.resolvedCardId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
+                                )
+                                .join('')}
+                            </select>
+                          </div>
+                        </div>`
+                        )
+                        .join('')
+                }
               </div>
             </div>`
           : ''
       }
+
+      <div class="detail-box">
+        <h4>(선택사항) 미배정 결제수단 기본 연결 규칙</h4>
+        <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:6px;">
+          특정 간편결제를 한 카드로만 주로 쓰실 때만 선택하세요. 여러 카드를 번갈아 쓰는 간편결제는 <strong>[고정 안 함(건별 직접 선택)]</strong>으로 두시면 됩니다.
+        </div>
+        ${
+          mappedEntries.length > 0
+            ? `<div style="margin-bottom:8px;">
+                ${mappedEntries
+                  .map(([mName, cid]) => {
+                    const cName =
+                      cid === '__ignore__'
+                        ? '실적 제외(무시)'
+                        : cards.find((c) => c.id === cid)?.name || cid;
+                    return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.77rem;padding:4px 0;border-bottom:1px dashed var(--border);">
+                      <span><strong>${escapeHtml(mName)}</strong> → <strong style="color:var(--primary);">${escapeHtml(cName)}</strong></span>
+                      <button type="button" class="mini-act-btn" data-action="remove-method-map" data-method="${escapeHtml(mName)}">고정 해제</button>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>`
+            : ''
+        }
+        ${unmapped
+          .map(
+            (u) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;">
+            <div style="font-size:0.77rem;">
+              <strong>${escapeHtml(u.method)}</strong> <span style="color:var(--text-muted);">(${u.count}건 · 당월 ${formatWon(u.currentMonthAmount)})</span>
+            </div>
+            <select class="form-select" style="font-size:0.75rem;padding:5px 7px;max-width:215px;" data-action="map-method" data-method="${escapeHtml(u.method)}">
+              <option value="">고정 안 함 (건별 자유 선택)</option>
+              <option value="__ignore__">🚫 계좌/머니/포인트 (전체 제외)</option>
+              ${cards.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('')}
+            </select>
+          </div>`
+          )
+          .join('')}
+      </div>
     `;
   } else if (tab === 'cloud') {
     bodyContent = `
@@ -1153,7 +1185,23 @@ function renderCoachModalHtml(cards, analysis) {
                     </div>
                     <button type="button" class="mini-act-btn" data-action="dismiss-coach" data-id="${escapeHtml(ins.id)}">확인 ✓</button>
                   </div>
-                  <div style="font-size:0.75rem;color:var(--text-muted);">현재 기록된 결제수단: <strong>${escapeHtml(ins.usedLabel)}</strong></div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:0.75rem;color:var(--text-muted);">
+                    <span>기록된 결제수단: <strong>${escapeHtml(ins.usedLabel)}</strong></span>
+                    ${
+                      ins.isSimplePay && ins.txKey
+                        ? `<select class="form-select" style="font-size:0.72rem;padding:3px 6px;max-width:185px;" data-action="override-tx-card" data-txkey="${escapeHtml(ins.txKey)}">
+                            <option value="">이 건 실제 결제카드 선택...</option>
+                            <option value="__ignore__">🚫 포인트/머니(실적 제외)</option>
+                            ${cards
+                              .map(
+                                (c) =>
+                                  `<option value="${escapeHtml(c.id)}" ${ins.usedCardId === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
+                              )
+                              .join('')}
+                          </select>`
+                        : ''
+                    }
+                  </div>
                   <div style="font-size:0.82rem;font-weight:800;color:var(--primary);">${escapeHtml(ins.title)}</div>
                   <div style="font-size:0.76rem;color:var(--text-sub);">${escapeHtml(ins.advice)}</div>
                 </div>`
@@ -1569,7 +1617,7 @@ function renderApp() {
         <div class="summary-tile">
           <div class="label">이번 달 활성 카드</div>
           <div class="val">${activeCardCount} <span style="font-size:0.78rem;font-weight:600;color:var(--text-muted);">/ ${cards.length}장</span></div>
-          <div class="sub">카페이→노리체크 매핑됨</div>
+          <div class="sub">상품권O ${cards.filter((c) => c.giftCard?.status !== 'no').length}장 · 간편결제 자유선택</div>
         </div>
         <div class="summary-tile">
           <div class="label">당월 목표 미달성</div>
@@ -1962,8 +2010,46 @@ document.addEventListener('click', async (e) => {
 
     case 'filter-sp-method':
       uiState.simplePayFilterMethod = target.dataset.method;
+      uiState.selectedSimplePayKeys.clear();
       renderApp();
       break;
+
+    case 'toggle-select-visible-sp': {
+      const boxes = Array.from(document.querySelectorAll('input[data-action="check-sp-tx"]'));
+      const allChecked = boxes.length > 0 && boxes.every((b) => b.checked);
+      for (const b of boxes) {
+        const k = b.dataset.txkey;
+        if (!k) continue;
+        if (allChecked) uiState.selectedSimplePayKeys.delete(k);
+        else uiState.selectedSimplePayKeys.add(k);
+      }
+      renderApp();
+      break;
+    }
+
+    case 'apply-batch-sp-card': {
+      const selCard = document.getElementById('batch-sp-card-select')?.value || '';
+      if (!selCard) {
+        showToast('일괄 배정할 카드를 먼저 선택해 주세요.');
+        break;
+      }
+      if (uiState.selectedSimplePayKeys.size === 0) {
+        showToast('배정할 간편결제 내역을 왼쪽 체크박스로 먼저 선택해 주세요.');
+        break;
+      }
+      if (!appState.txCardOverrides) appState.txCardOverrides = {};
+      for (const k of uiState.selectedSimplePayKeys) {
+        if (selCard === '__clear__') delete appState.txCardOverrides[k];
+        else appState.txCardOverrides[k] = selCard;
+      }
+      const cnt = uiState.selectedSimplePayKeys.size;
+      uiState.selectedSimplePayKeys.clear();
+      recomputeStoredTransactions('both');
+      persistState(true);
+      renderApp();
+      showToast(`✅ 선택한 간편결제 ${cnt}건의 카드가 일괄 반영되었습니다!`);
+      break;
+    }
 
     case 'set-sangtech-price':
       uiState.sangtechUnitPrice = Number(target.dataset.price || 46550);
@@ -2309,7 +2395,17 @@ document.addEventListener('change', (e) => {
     recomputeStoredTransactions('both');
     persistState(true);
     renderApp();
-    showToast('✅ 해당 거래의 실제 결제카드가 개별 반영되었습니다! (영구 기억)');
+    showToast('✅ 선택한 카드로 실적이 반영되었습니다! (영구 기억)');
+  } else if (action === 'toggle-sp-unassigned') {
+    uiState.simplePayUnassignedOnly = target.checked;
+    renderApp();
+  } else if (action === 'check-sp-tx') {
+    const k = target.dataset.txkey;
+    if (k) {
+      if (target.checked) uiState.selectedSimplePayKeys.add(k);
+      else uiState.selectedSimplePayKeys.delete(k);
+      renderApp();
+    }
   }
 });
 

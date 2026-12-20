@@ -98,21 +98,28 @@ export function generateBenefitCoachInsights(rows, cards, state, analysis) {
       const diff = Math.max(0, (bestDirect?.estValue || 0) - currentEst);
       if (diff > 0 || isViaSimplePay) {
         totalPotentialGain += diff;
-        const usedDesc = usedCard ? `${tx.method} → ${usedCard.name}` : tx.method;
+        const usedDesc = usedCard ? `${tx.method} (배정: ${usedCard.name})` : `${tx.method} (카드 미배정)`;
         insights.push({
           id: txKey,
+          txKey,
+          isSimplePay: isViaSimplePay,
+          usedCardId: usedCardId || '',
           date: tx.date,
           merchant: tx.merchant,
           spend,
           usedLabel: usedDesc,
           severity: diff >= 3000 ? 'high' : 'medium',
           gainWon: diff,
-          title: bestDirect
-            ? `${bestDirect.card.name} 실물/직접결제 시 최대 ${bestDirect.estValue.toLocaleString()}원 할인`
-            : '간편결제 PG 경유 시 외식/제휴 할인 누락 확인 필요',
-          advice: usedCard?.id === 'kb-nori-old'
-            ? `노리체크는 건당 5만원까지만 20%(최대 1만원, 통합한도 차감) 적용되며 카카오페이 PG 코드로 잡힐 경우 환급이 누락될 수 있습니다. ${bestDirect ? `[${bestDirect.card.name}] 직접결제 시 통합한도 소진 없이 ${bestDirect.estValue.toLocaleString()}원(+${diff.toLocaleString()}원 추가) 할인됩니다.` : ''}`
-            : `제휴 외식·올리브영 매장은 간편결제 바코드 대신 [${bestDirect?.card.name || '제휴 실물카드'}]로 직접 결제해야 현장/청구할인이 누락되지 않습니다.`
+          title: !usedCard
+            ? `실제 결제한 카드를 선택해 실적을 반영해 주세요 (직접결제 최적: ${bestDirect?.card.name || '제휴카드'})`
+            : bestDirect
+              ? `${bestDirect.card.name} 실물/직접결제 시 최대 ${bestDirect.estValue.toLocaleString()}원 할인`
+              : '간편결제 PG 경유 시 외식/제휴 할인 적용 여부 확인 필요',
+          advice: !usedCard
+            ? `뱅크샐러드에 [${tx.method}]로만 기록되어 어떤 카드로 결제했는지 미지정 상태입니다. 아래 드롭다운에서 그날 실제 선택한 카드를 지정해 주세요.`
+            : usedCard.id === 'kb-nori-old'
+              ? `노리체크 선택 기준 건당 최대 1만원(통합한도 차감) 할인 대상이며 카카오페이 PG 코드로 잡힐 경우 환급 누락 여부를 확인하세요. ${bestDirect && diff > 0 ? `(다음엔 [${bestDirect.card.name}] 실물 직접결제 시 통합한도 차감 없이 ${bestDirect.estValue.toLocaleString()}원 할인 가능)` : ''}`
+              : `현재 [${usedCard.name}]으로 배정되었습니다. 제휴 외식·올리브영 매장은 간편결제 PG 경유 시 현장/청구할인이 제외될 수 있으니 카드사 혜택 적용 내역을 확인하세요.`
         });
         continue;
       }
@@ -149,10 +156,15 @@ export function generateBenefitCoachInsights(rows, cards, state, analysis) {
         totalPotentialGain += gain;
         insights.push({
           id: txKey,
+          txKey,
+          isSimplePay: isViaSimplePay,
+          usedCardId: usedCardId || '',
           date: tx.date,
           merchant: tx.merchant,
           spend,
-          usedLabel: usedCard ? `${isViaSimplePay ? `${tx.method}→` : ''}${usedCard.name}` : tx.method,
+          usedLabel: usedCard
+            ? `${isViaSimplePay ? `${tx.method} (배정: ${usedCard.name})` : usedCard.name}`
+            : `${tx.method} (카드 미배정)`,
           severity: gain >= 4000 ? 'high' : 'low',
           gainWon: gain,
           title: `${bestAlt.card.name} 사용 시 +${gain.toLocaleString()}원 더 유리`,

@@ -48,7 +48,7 @@ async function runVerification() {
   const decParsed = await parseBanksaladWorkbookBytes(new Uint8Array(encryptedBuf), '861014');
   assert.ok(decParsed.rows.length > 700);
 
-  console.log('3. 카카오페이 간편결제 -> KB국민 nori 체크카드 기본 매핑 & 건별 오버라이드 & 푸시 역추적 검증...');
+  console.log('3. 간편결제 특정 카드 고정 없음(기본 미배정) & 15종 전 카드 건별 자유 선택 배정 검증...');
   const mockState = {
     cardStates: Object.fromEntries(
       INITIAL_CARDS.map((c) => [
@@ -60,9 +60,7 @@ async function runVerification() {
         }
       ])
     ),
-    customMethodMap: {
-      '카카오페이 간편결제': 'kb-nori-old'
-    },
+    customMethodMap: {}, // 어떠한 간편결제도 특정 카드에 강제 고정하지 않음
     txCardOverrides: {},
     realtimePushTxs: []
   };
@@ -73,19 +71,29 @@ async function runVerification() {
     mockState,
     '2026-12-20T21:00:00+09:00'
   );
-  // 카카오페이 간편결제가 노리 체크카드로 기본 매핑되어 11월/12월 노리 실적이 정상 합산되었는지 확인
-  const noriSum1 = analysis1.summaryByCard['kb-nori-old'];
-  assert.ok(
-    noriSum1.currentRecognizedSpend > 700000,
-    `카카오페이 합산 후 노리체크 12월 인정 실적 확인 (${noriSum1.currentRecognizedSpend})`
+  // 기본 상태에서 카카오페이 간편결제가 노리체크에 강제 합산되지 않아야 함 (12월 노리 직접 결제분 100,000원만 집계)
+  const noriBase = analysis1.summaryByCard['kb-nori-old'].currentRecognizedSpend;
+  assert.equal(
+    noriBase,
+    100000,
+    `카카오페이가 노리체크에 고정되지 않아야 함 (기대 100,000 / 실제 ${noriBase})`
   );
 
-  // 특정 카카오페이 거래 1건을 '더나은 체크카드'로 개별 지정(txCardOverrides) 시 즉시 분리되는지 확인
-  const sampleKakaoTx = decParsed.rows.find(
+  // 카카오페이 거래들을 서로 다른 여러 카드(노리체크, 더나은체크, 구 SFC 4 V3)로 각각 자유 배정 시 모두 정확히 반영되는지 확인
+  const kakaoTx1 = decParsed.rows.find(
     (r) => r.method === '카카오페이 간편결제' && r.date === '2026-12-19' && r.merchant.includes('텐퍼센트커피')
   );
-  assert.ok(sampleKakaoTx, '샘플 카카오페이 거래 존재 확인');
-  mockState.txCardOverrides[makeTxKey(sampleKakaoTx)] = 'mg-the-naeun';
+  const kakaoTx2 = decParsed.rows.find(
+    (r) => r.method === '카카오페이 간편결제' && r.date === '2026-12-14' && r.merchant.includes('빕스')
+  );
+  const kakaoTx3 = decParsed.rows.find(
+    (r) => r.method === '카카오페이 간편결제' && r.date === '2026-12-19' && r.merchant.includes('배스킨라빈스')
+  );
+  assert.ok(kakaoTx1 && kakaoTx2 && kakaoTx3, '샘플 카카오페이 거래 3건 존재 확인');
+
+  mockState.txCardOverrides[makeTxKey(kakaoTx1)] = 'mg-the-naeun'; // 7,700원 -> 더나은 체크
+  mockState.txCardOverrides[makeTxKey(kakaoTx2)] = 'kb-nori-old'; // 70,260원 -> 노리 체크
+  mockState.txCardOverrides[makeTxKey(kakaoTx3)] = 'samsung-sfc4-v3'; // 5,600원 -> 삼성 SFC 4 V3
 
   const analysis2 = analyzeBanksaladTransactions(
     decParsed.rows,
@@ -94,14 +102,19 @@ async function runVerification() {
     '2026-12-20T21:00:00+09:00'
   );
   assert.equal(
-    analysis2.summaryByCard['kb-nori-old'].currentRecognizedSpend,
-    noriSum1.currentRecognizedSpend - 7700,
-    '개별 카드 변경 시 노리체크에서 7,700원이 차감되어야 함'
-  );
-  assert.equal(
     analysis2.summaryByCard['mg-the-naeun'].currentRecognizedSpend,
     analysis1.summaryByCard['mg-the-naeun'].currentRecognizedSpend + 7700,
-    '개별 카드 변경 시 더나은 체크에 7,700원이 합산되어야 함'
+    '카카오페이 건별 선택 1: 더나은 체크에 7,700원 반영'
+  );
+  assert.equal(
+    analysis2.summaryByCard['kb-nori-old'].currentRecognizedSpend,
+    noriBase + 70260,
+    '카카오페이 건별 선택 2: 노리 체크에 70,260원 반영'
+  );
+  assert.equal(
+    analysis2.summaryByCard['samsung-sfc4-v3'].currentRecognizedSpend,
+    analysis1.summaryByCard['samsung-sfc4-v3'].currentRecognizedSpend + 5600,
+    '카카오페이 건별 선택 3: 삼성 SFC 4 V3에 5,600원 반영'
   );
 
   console.log('4. 혜택 누수 · 결제방식 교정 코치(2번) 검증...');
