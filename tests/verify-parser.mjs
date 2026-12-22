@@ -39,8 +39,10 @@ const REAL_XLSX_PATH =
   );
 
 async function runVerification() {
-  console.log('1. 보유 카드 15종 & 구 삼성 SFC 4 V3(아웃백 10% · 빕스 20%) 정정 검증...');
+  console.log('1. 보유 카드 15종 & 구 삼성 SFC 4 V3 · 카카오뱅크 신한카드(짭모아) 검증...');
   assert.equal(INITIAL_CARDS.length, 15);
+  const kbsh = INITIAL_CARDS.find((c) => c.id === 'kakaobank-shinhan');
+  assert.ok(kbsh && kbsh.issuer === '신한카드', '카카오뱅크 신한카드(신한카드 발급)로 교체되어야 함');
   const sfc = INITIAL_CARDS.find((c) => c.id === 'samsung-sfc4-v3');
   const sfcVips = evaluateCardForQueryAndAmount(
     sfc,
@@ -101,6 +103,11 @@ async function runVerification() {
     mockState,
     '2026-12-20T21:00:00+09:00'
   );
+  // 카카오뱅크 신한카드(짭모아) 5천원 이상 동일가맹점 1일 1회 자동 카운트 검증
+  const kbshCount = analysis1.summaryByCard['kakaobank-shinhan'].autoBenefitUsage['kbsh-count70'];
+  assert.ok(kbshCount >= 15 && kbshCount <= 70, `카카오뱅크 신한카드 12월 5천원↑ 1일1회 자동 카운트 확인 (${kbshCount}회)`);
+  console.log(`   -> 카카오뱅크 신한카드 12월 5천원↑ 1일1회 유효 결제 횟수: ${kbshCount} / 70회`);
+
   // 기본 상태에서 카카오페이 간편결제가 노리체크에 강제 합산되지 않아야 함 (12월 노리 직접 결제분 100,000원만 집계)
   const noriBase = analysis1.summaryByCard['kb-nori-old'].currentRecognizedSpend;
   assert.equal(

@@ -484,6 +484,20 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
     }
   }
 
+  // 카카오뱅크 신한카드(짭모아): 5,000원 이상 국내 유효 결제 건을 동일 가맹점 1일 1회 중복 제거하여 자동 카운트 (최대 70회)
+  const kbshBucket = summaryByCard['kakaobank-shinhan'];
+  if (kbshBucket) {
+    const uniqueDayMerchants = new Set();
+    for (const tx of kbshBucket.currentTxs) {
+      if (!tx.included || tx.spend < 5000) continue;
+      const normMerchant = (tx.merchant || '')
+        .replace(/\(주\)|주식회사|\s+/g, '')
+        .toLowerCase();
+      uniqueDayMerchants.add(`${tx.date}|${normMerchant}`);
+    }
+    kbshBucket.autoBenefitUsage['kbsh-count70'] = Math.min(70, uniqueDayMerchants.size);
+  }
+
   // 한도 상한 클램핑
   for (const card of cards) {
     const bucket = summaryByCard[card.id];

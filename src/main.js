@@ -113,7 +113,7 @@ function buildDefaultState() {
     };
   }
   return {
-    version: 3,
+    version: 4,
     lastYearKey: yearKey,
     lastMonthKey: monthKey,
     lastDateKey: dateKey,
@@ -192,13 +192,35 @@ function createOrRestoreState() {
   const resetRes = applyPeriodicResets(loaded, cards, new Date());
   loaded = resetRes.state;
 
-  if ((isFirstInit || (loaded.version || 1) < 3) && loaded.storedTransactions?.length) {
-    loaded.version = 3;
+  // 이전 버전(v3 이하)에서 kakaobank-friends(프렌즈 체크카드)로 저장된 상태를 kakaobank-shinhan(카카오뱅크 신한카드)로 마이그레이션
+  if ((loaded.version || 1) < 4) {
+    if (loaded.cardStates?.['kakaobank-friends']) {
+      delete loaded.cardStates['kakaobank-friends'];
+    }
+    if (loaded.cardOverrides?.['kakaobank-friends']) {
+      delete loaded.cardOverrides['kakaobank-friends'];
+    }
+    if (loaded.customMethodMap) {
+      for (const [k, v] of Object.entries(loaded.customMethodMap)) {
+        if (v === 'kakaobank-friends') loaded.customMethodMap[k] = 'kakaobank-shinhan';
+      }
+    }
+    if (loaded.txCardOverrides) {
+      for (const [k, v] of Object.entries(loaded.txCardOverrides)) {
+        if (v === 'kakaobank-friends') loaded.txCardOverrides[k] = 'kakaobank-shinhan';
+      }
+    }
+  }
+
+  if ((isFirstInit || (loaded.version || 1) < 4) && loaded.storedTransactions?.length) {
+    loaded.version = 4;
     const analysis = analyzeBanksaladTransactions(loaded.storedTransactions, cards, loaded);
     applyAnalysisToState(loaded, cards, analysis, 'both');
     if (!loaded.lastExcelSyncedAt) {
       loaded.lastExcelSyncedAt = '첨부 뱅크샐러드 엑셀(10~12월) 반영됨';
     }
+  } else {
+    loaded.version = 4;
   }
 
   saveLocalState(loaded);
@@ -343,6 +365,27 @@ async function syncWithCloudAndGmail(manualTrigger = false) {
         localUpdatedAt: remoteTime || new Date().toISOString()
       };
       const cards = getAllActiveCards();
+      if (!appState.cardStates['kakaobank-shinhan']) {
+        const kbsh = cards.find((c) => c.id === 'kakaobank-shinhan');
+        if (kbsh) {
+          appState.cardStates['kakaobank-shinhan'] = {
+            targetTier: kbsh.defaultTargetTier,
+            graduated: false,
+            currentRecognizedSpend: 0,
+            currentGrossSpend: 0,
+            currentExcludedSpend: 0,
+            prevRecognizedSpend: 0,
+            manualSpendDelta: 0,
+            countGiftCardInParser: false,
+            memo: '',
+            benefitUsage: {}
+          };
+        }
+        delete appState.cardStates['kakaobank-friends'];
+        if (appState.storedTransactions?.length) {
+          recomputeStoredTransactions('both');
+        }
+      }
       appState = applyPeriodicResets(appState, cards, new Date()).state;
       pulledFromCloud = true;
     }

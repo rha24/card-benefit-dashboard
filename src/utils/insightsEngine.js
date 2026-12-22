@@ -242,10 +242,10 @@ export function generatePostTheMorePlan(rows) {
     {
       category: buckets.lgu.label,
       currentStat: `${buckets.lgu.count}회 · ${buckets.lgu.spend.toLocaleString()}원 (약 ${buckets.lgu.estPoints.toLocaleString()}P)`,
-      nextCard: 'LG U+ NU우리카드 (1순위) / 카뱅·노리체크 보조',
-      nextBenefit: '월 10,000원 ~ 20,000원 자동납부 청구할인',
+      nextCard: 'LG U+ NU우리카드 (1순위) / 카카오뱅크 신한카드(5천원 70회) 보조',
+      nextBenefit: '월 10,000원 ~ 20,000원 자동납부 청구할인 + 짭모아 70회(5만원) 횟수 채우기',
       action:
-        '2027년 2월 1일부터 매일 5,999원 즉시결제 수고를 멈추고 LG U+ NU우리카드 자동이체(40만 실적 시 1만원, 80만 시 1.5만원 할인)로 전액 통합하세요.'
+        '2027년 2월 1일부터 더모아 5,999원 결제는 종료하되, LG U+ NU우리카드 자동이체(40만 실적 시 1만원~2만원 할인)를 기본으로 두고 남는 5,000원 즉시결제는 카카오뱅크 신한카드(70회=5만원 캐시백) 횟수 채우기로 활용하세요.'
     },
     {
       category: buckets.liivm.label,

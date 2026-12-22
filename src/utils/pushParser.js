@@ -64,7 +64,7 @@ export function parseKoreanCardNotification(payload, cards, now = new Date()) {
     } else if (lower.includes('우체국') || lower.includes('개이득')) {
       matchedCard = cards.find((c) => c.id === 'epost-gaeideuk');
     } else if (lower.includes('카카오뱅크') || lower.includes('카뱅')) {
-      matchedCard = cards.find((c) => c.id === 'kakaobank-friends');
+      matchedCard = cards.find((c) => c.id === 'kakaobank-shinhan');
     } else if (lower.includes('현대')) {
       matchedCard = cards.find((c) => c.id === 'naver-hyundai-ed1');
     } else if (lower.includes('하나') || lower.includes('jade') || lower.includes('제이드')) {
