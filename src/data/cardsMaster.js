@@ -420,7 +420,8 @@ export const INITIAL_CARDS = [
       utilityTaxDetail: '10번마다 캐시백 횟수 제외: 동일가맹점 1일 2회 이상(하루 1회만 인정), 상품권·선불충전, 국세·지방세·수도요금, 후불대중교통·하이패스, 무승인, 해외결제, 취소건',
       parserRules: {
         excludeGiftCard: true,
-        excludeTaxUtility: true,
+        excludeTaxWaterOnly: true,
+        excludeTaxUtility: false,
         excludeAptFee: false,
         excludeTransit: true,
         excludeOverseas: true,

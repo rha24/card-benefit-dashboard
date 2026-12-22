@@ -35,11 +35,14 @@ function classifyTransactionFlags(tx) {
     tx.minor === '관리비' ||
     text.includes('아파트아이') ||
     text.includes('아파트관리비');
+  const isTaxWaterOnly =
+    tx.minor === '세금' ||
+    ['국세', '지방세', '위택스', '수도요금', '상하수도'].some((k) => text.includes(k));
   const isTaxUtility =
+    isTaxWaterOnly ||
     tx.minor === '가스비' ||
     tx.minor === '공과금' ||
-    tx.minor === '세금' ||
-    ['국세', '지방세', '위택스', '도시가스', '삼천리', '전기요금', '수도요금', '건강보험', '국민연금', '고용보험'].some((k) =>
+    ['도시가스', '삼천리', '전기요금', '건강보험', '국민연금', '고용보험'].some((k) =>
       text.includes(k)
     );
   const isTransit =
@@ -53,7 +56,7 @@ function classifyTransactionFlags(tx) {
     text.includes(k)
   );
 
-  return { isGiftCard, isAptFee, isTaxUtility, isTransit, isOverseas };
+  return { isGiftCard, isAptFee, isTaxWaterOnly, isTaxUtility, isTransit, isOverseas };
 }
 
 /**
@@ -75,6 +78,9 @@ export function evaluateTxForCardSpend(tx, card, countGiftOverride) {
   }
   if (flags.isAptFee && rules.excludeAptFee) {
     return { included: false, reason: '아파트관리비 실적 제외' };
+  }
+  if (flags.isTaxWaterOnly && rules.excludeTaxWaterOnly) {
+    return { included: false, reason: '세금/수도요금 실적·횟수 제외' };
   }
   if (flags.isTaxUtility && rules.excludeTaxUtility) {
     return { included: false, reason: '세금/공과금 실적 제외' };
@@ -484,18 +490,23 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
     }
   }
 
-  // 카카오뱅크 신한카드(짭모아): 5,000원 이상 국내 유효 결제 건을 동일 가맹점 1일 1회 중복 제거하여 자동 카운트 (최대 70회)
+  // 카카오뱅크 신한카드(짭모아): 5,000원 이상 국내 유효 결제 건을 (날짜+가맹점)별 순지출 합산 후 취소건 상계 및 동일 가맹점 1일 1회 중복 제거하여 자동 카운트 (최대 70회)
   const kbshBucket = summaryByCard['kakaobank-shinhan'];
   if (kbshBucket) {
-    const uniqueDayMerchants = new Set();
+    const netByDayMerchant = new Map();
     for (const tx of kbshBucket.currentTxs) {
-      if (!tx.included || tx.spend < 5000) continue;
+      if (!tx.included) continue;
       const normMerchant = (tx.merchant || '')
         .replace(/\(주\)|주식회사|\s+/g, '')
         .toLowerCase();
-      uniqueDayMerchants.add(`${tx.date}|${normMerchant}`);
+      const key = `${tx.date}|${normMerchant}`;
+      netByDayMerchant.set(key, (netByDayMerchant.get(key) || 0) + tx.spend);
     }
-    kbshBucket.autoBenefitUsage['kbsh-count70'] = Math.min(70, uniqueDayMerchants.size);
+    let validCount = 0;
+    for (const netSpend of netByDayMerchant.values()) {
+      if (netSpend >= 5000) validCount += 1;
+    }
+    kbshBucket.autoBenefitUsage['kbsh-count70'] = Math.min(70, validCount);
   }
 
   // 한도 상한 클램핑

@@ -706,6 +706,28 @@ function renderCardHtml(item, idx, isSimActive, allCards) {
         `;
       }
 
+      let extraMilestoneHtml = '';
+      if (b.id === 'kbsh-count70') {
+        const tiers70 = [
+          [10, 2000],
+          [20, 5000],
+          [30, 10000],
+          [40, 15000],
+          [50, 20000],
+          [60, 30000],
+          [70, 50000]
+        ];
+        let curCash = 0;
+        let nextTier = null;
+        for (const [cnt, won] of tiers70) {
+          if (used >= cnt) curCash = won;
+          else if (!nextTier) nextTier = [cnt, won];
+        }
+        extraMilestoneHtml = `<div style="margin-top:4px;font-size:0.72rem;font-weight:700;color:var(--primary);">
+          현재 확보 캐시백: <strong>${formatWon(curCash)}</strong>${nextTier ? ` · 다음 구간(${nextTier[0]}회 ${formatWon(nextTier[1])})까지 ${nextTier[0] - used}회 남음` : ' 🎉 월 최대 5만원 달성!'}
+        </div>`;
+      }
+
       return `
         <div class="benefit-item ${usedUp ? 'used-up' : ''} ${locked ? 'locked' : ''}">
           <div class="benefit-top">
@@ -716,6 +738,7 @@ function renderCardHtml(item, idx, isSimActive, allCards) {
                 ${locked ? `<span class="badge badge-gray">${formatTierShort(b.minTier)} 구간 필요</span>` : ''}
               </div>
               <div class="benefit-desc">${escapeHtml(b.desc)}</div>
+              ${extraMilestoneHtml}
             </div>
             ${controlsHtml}
           </div>
@@ -1654,6 +1677,11 @@ function renderApp() {
     }
   }
 
+  const unassignedSpCurMonth = (analysis.simplePayTxs || []).filter(
+    (t) => !t.resolvedCardId && (t.date || '').startsWith(analysis.monthKey)
+  );
+  const unassignedSpSum = unassignedSpCurMonth.reduce((acc, t) => acc + t.spend, 0);
+
   const { monthKey, dateKey } = getDateKeys(new Date());
 
   root.innerHTML = `
@@ -1788,6 +1816,15 @@ function renderApp() {
             : ''
         }
       </section>
+
+      ${
+        unassignedSpCurMonth.length > 0
+          ? `<div style="margin-bottom:10px;padding:9px 12px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.77rem;color:#92400e;">
+              <span>⚠️ <strong>당월 미배정 간편결제 ${unassignedSpCurMonth.length}건 (${formatWon(unassignedSpSum)})</strong> — 뱅크샐러드가 네이버페이·카카오페이·토스 간편결제의 실제 카드를 가려 일부 카드 금액·횟수와 차이가 날 수 있습니다.</span>
+              <button type="button" class="btn btn-sm" style="background:#fff;border-color:#f59e0b;color:#b45309;" data-action="open-sp-mapping">간편결제 카드 배정 →</button>
+            </div>`
+          : ''
+      }
 
       <div class="list-toolbar">
         <span>${isSimActive ? `🎯 실시간 추천순 정렬됨 (${filtered.length}개 카드)` : `전체 ${filtered.length}개 카드`}</span>
@@ -2060,6 +2097,13 @@ document.addEventListener('click', async (e) => {
 
     case 'open-sync-modal':
       uiState.activeModal = 'sync';
+      renderApp();
+      break;
+
+    case 'open-sp-mapping':
+      uiState.activeModal = 'sync';
+      uiState.syncTab = 'mapping';
+      uiState.simplePayUnassignedOnly = true;
       renderApp();
       break;
 
