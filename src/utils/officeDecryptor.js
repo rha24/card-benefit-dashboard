@@ -1,5 +1,12 @@
 import * as CFB from 'cfb';
-import JSZip from 'jszip';
+import {
+  configure as configureZip,
+  ZipReader,
+  Uint8ArrayReader,
+  Uint8ArrayWriter
+} from '@zip.js/zip.js';
+
+configureZip({ useWebWorkers: false });
 
 /**
  * 순수 브라우저(WebCrypto) + Node 호환 MS-OFFCRYPTO Agile Encryption (v4.4) 복호화기
@@ -227,21 +234,53 @@ export function isOleEncryptedBuffer(uint8) {
 export async function ensureDecryptedXlsxBytes(inputBytes, password = '') {
   const uint8 = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
 
-  // 1. 일반 ZIP 시그니처(PK\x03\x04): 일반 .xlsx 이거나 .xlsx를 담은 .zip 압축파일
+  // 1. ZIP 시그니처(PK\x03\x04): 일반 .xlsx 이거나 .xlsx를 담은 일반/암호화 .zip 압축파일
   if (uint8[0] === 0x50 && uint8[1] === 0x4b) {
-    const zip = await JSZip.loadAsync(uint8);
-    if (zip.file('xl/workbook.xml')) {
-      return uint8; // 이미 암호 없는 정상 .xlsx
+    const reader = new ZipReader(new Uint8ArrayReader(uint8));
+    try {
+      const entries = await reader.getEntries();
+      if (entries.some((e) => e.filename === 'xl/workbook.xml')) {
+        return uint8; // 이미 암호 없는 정상 .xlsx
+      }
+
+      const xlsxEntry = entries.find(
+        (e) =>
+          !e.directory &&
+          (e.filename.toLowerCase().endsWith('.xlsx') || e.filename.toLowerCase().endsWith('.xls'))
+      );
+
+      if (!xlsxEntry) {
+        return uint8;
+      }
+
+      if (xlsxEntry.encrypted && !password) {
+        const err = new Error(
+          '비밀번호가 설정된 압축(.zip) 파일입니다. 뱅크샐러드 내보내기 고정 암호를 입력해 주세요.'
+        );
+        err.code = 'PASSWORD_REQUIRED';
+        throw err;
+      }
+
+      try {
+        const inner = await xlsxEntry.getData(
+          new Uint8ArrayWriter(),
+          xlsxEntry.encrypted ? { password } : undefined
+        );
+        return await ensureDecryptedXlsxBytes(inner, password);
+      } catch (zipErr) {
+        const msg = String(zipErr?.message || zipErr || '');
+        if (/password|signature|encrypted/i.test(msg)) {
+          const err = new Error(
+            '압축(.zip) 파일 비밀번호가 일치하지 않습니다. 뱅크샐러드 내보내기 시 설정한 비밀번호를 확인해 주세요.'
+          );
+          err.code = 'WRONG_PASSWORD';
+          throw err;
+        }
+        throw zipErr;
+      }
+    } finally {
+      await reader.close();
     }
-    // 내부에 .xlsx 파일이 들어있는 .zip 압축파일인 경우 추출
-    const xlsxEntry = Object.values(zip.files).find(
-      (f) => !f.dir && f.name.toLowerCase().endsWith('.xlsx')
-    );
-    if (xlsxEntry) {
-      const inner = await xlsxEntry.async('uint8array');
-      return ensureDecryptedXlsxBytes(inner, password);
-    }
-    return uint8;
   }
 
   // 2. OLE Compound File Binary (암호화된 .xlsx)

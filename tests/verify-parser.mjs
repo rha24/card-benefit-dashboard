@@ -3,7 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import officeCrypto from 'officecrypto-tool';
+import {
+  configure as configureZip,
+  ZipWriter,
+  Uint8ArrayReader,
+  Uint8ArrayWriter
+} from '@zip.js/zip.js';
 import { INITIAL_CARDS } from '../src/data/cardsMaster.js';
+
+configureZip({ useWebWorkers: false });
 import { parseBanksaladWorkbookBytes } from '../src/utils/banksaladParser.js';
 import {
   analyzeBanksaladTransactions,
@@ -42,11 +50,33 @@ async function runVerification() {
   );
   assert.equal(sfcVips.estValue, 14052, '구 SFC 4 V3 빕스 20% 예상 혜택 14,052원 확인');
 
-  console.log('2. 실제 뱅크샐러드 엑셀 파싱 & 암호화 복호화 검증...');
+  console.log('2. 실제 뱅크샐러드 엑셀 파싱 & 암호화(.xlsx 및 암호화 .zip) 복호화 검증...');
   const rawBuf = await fs.readFile(REAL_XLSX_PATH);
   const encryptedBuf = await officeCrypto.encrypt(rawBuf, { password: '861014' });
   const decParsed = await parseBanksaladWorkbookBytes(new Uint8Array(encryptedBuf), '861014');
   assert.ok(decParsed.rows.length > 700);
+
+  // 2-b. 뱅크샐러드 Gmail 방식: ZipCrypto 암호화 .zip 및 AES-256 암호화 .zip 모두 해제 검증
+  for (const mode of [
+    { name: 'ZipCrypto .zip', opts: { password: '861014', zipCrypto: true } },
+    { name: 'AES-256 .zip', opts: { password: '861014', encryptionStrength: 3 } }
+  ]) {
+    const zw = new ZipWriter(new Uint8ArrayWriter());
+    await zw.add('banksalad_export.xlsx', new Uint8ArrayReader(new Uint8Array(rawBuf)), mode.opts);
+    const encZipBytes = await zw.close();
+
+    const zipParsed = await parseBanksaladWorkbookBytes(encZipBytes, '861014');
+    assert.equal(zipParsed.rows.length, decParsed.rows.length, `${mode.name} 해제 후 행 수 일치 확인`);
+
+    let wrongCaught = false;
+    try {
+      await parseBanksaladWorkbookBytes(encZipBytes, '000000');
+    } catch (e) {
+      wrongCaught = e.code === 'WRONG_PASSWORD';
+    }
+    assert.equal(wrongCaught, true, `${mode.name} 오암호 시 WRONG_PASSWORD 예외 확인`);
+    console.log(`   -> ${mode.name} 암호 해제 및 파싱 통과!`);
+  }
 
   console.log('3. 간편결제 특정 카드 고정 없음(기본 미배정) & 15종 전 카드 건별 자유 선택 배정 검증...');
   const mockState = {
