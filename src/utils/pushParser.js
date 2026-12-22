@@ -46,14 +46,19 @@ export function parseKoreanCardNotification(payload, cards, now = new Date()) {
   // 3. 카드 식별 (별칭/뒷자리 4자리 우선 -> 카드사/키워드 추론)
   let matchedCard = null;
   const lower = full.toLowerCase();
+  const ambiguousMerchantAliases = new Set(['스타벅스', '쿠팡', '네이버', '갤러리아']);
 
   for (const c of cards) {
+    const issuerKey = (c.issuer || '').replace(/카드|은행|\/제휴/g, '').trim().toLowerCase();
     for (const alias of c.aliases || []) {
       const a = alias.trim().toLowerCase();
-      if (a.length >= 3 && lower.includes(a)) {
-        matchedCard = c;
-        break;
+      if (a.length < 3 || !lower.includes(a)) continue;
+      // '스타벅스' 같은 가맹점명과 동일한 단독 별칭은 알림에 해당 카드사명도 함께 있을 때만 매칭
+      if (ambiguousMerchantAliases.has(a) && issuerKey && !lower.includes(issuerKey)) {
+        continue;
       }
+      matchedCard = c;
+      break;
     }
     if (matchedCard) break;
   }

@@ -72,7 +72,8 @@ let uiState = {
   expandedCards: new Set(),
   txTabByCard: {},
   activeModal: null, // 'sync' | 'coach' | 'sangtech' | 'themore' | 'security' | 'addCard' | 'editCard' | null
-  syncTab: 'upload', // 'upload' | 'mapping' | 'cloud' | 'push'
+  syncTab: 'upload', // 'upload' | 'mapping' | 'diagnostics' | 'cloud' | 'push'
+  diagFilter: 'all', // 'all' | 'unmapped' | 'mapped' | 'ignored'
   simplePayFilterMethod: 'ALL',
   simplePayUnassignedOnly: false,
   selectedSimplePayKeys: new Set(),
@@ -113,7 +114,7 @@ function buildDefaultState() {
     };
   }
   return {
-    version: 4,
+    version: 5,
     lastYearKey: yearKey,
     lastMonthKey: monthKey,
     lastDateKey: dateKey,
@@ -212,15 +213,15 @@ function createOrRestoreState() {
     }
   }
 
-  if ((isFirstInit || (loaded.version || 1) < 4) && loaded.storedTransactions?.length) {
-    loaded.version = 4;
+  if ((isFirstInit || (loaded.version || 1) < 5) && loaded.storedTransactions?.length) {
+    loaded.version = 5;
     const analysis = analyzeBanksaladTransactions(loaded.storedTransactions, cards, loaded);
     applyAnalysisToState(loaded, cards, analysis, 'both');
     if (!loaded.lastExcelSyncedAt) {
       loaded.lastExcelSyncedAt = '첨부 뱅크샐러드 엑셀(10~12월) 반영됨';
     }
   } else {
-    loaded.version = 4;
+    loaded.version = 5;
   }
 
   saveLocalState(loaded);
@@ -365,26 +366,31 @@ async function syncWithCloudAndGmail(manualTrigger = false) {
         localUpdatedAt: remoteTime || new Date().toISOString()
       };
       const cards = getAllActiveCards();
-      if (!appState.cardStates['kakaobank-shinhan']) {
-        const kbsh = cards.find((c) => c.id === 'kakaobank-shinhan');
-        if (kbsh) {
-          appState.cardStates['kakaobank-shinhan'] = {
-            targetTier: kbsh.defaultTargetTier,
+      let needRecompute = (appState.version || 1) < 5;
+      for (const c of cards) {
+        if (!appState.cardStates[c.id]) {
+          appState.cardStates[c.id] = {
+            targetTier: c.defaultTargetTier,
             graduated: false,
             currentRecognizedSpend: 0,
             currentGrossSpend: 0,
             currentExcludedSpend: 0,
             prevRecognizedSpend: 0,
             manualSpendDelta: 0,
-            countGiftCardInParser: false,
+            countGiftCardInParser: Boolean(c.giftCard?.countGiftCardInParser),
             memo: '',
             benefitUsage: {}
           };
+          needRecompute = true;
         }
+      }
+      if (appState.cardStates['kakaobank-friends']) {
         delete appState.cardStates['kakaobank-friends'];
-        if (appState.storedTransactions?.length) {
-          recomputeStoredTransactions('both');
-        }
+        needRecompute = true;
+      }
+      appState.version = 5;
+      if (needRecompute && appState.storedTransactions?.length) {
+        recomputeStoredTransactions('both');
       }
       appState = applyPeriodicResets(appState, cards, new Date()).state;
       pulledFromCloud = true;
@@ -1076,6 +1082,106 @@ function renderSyncModalHtml(cards, analysis) {
           .join('')}
       </div>
     `;
+  } else if (tab === 'diagnostics') {
+    const diagAll = analysis.methodDiagnostics || [];
+    const filterKey = uiState.diagFilter || 'all';
+    const mappedRows = diagAll.filter((d) => d.status === 'mapped');
+    const unmappedRows = diagAll.filter((d) => d.status === 'unmapped' || d.status === 'mixed');
+    const ignoredRows = diagAll.filter((d) => d.status === 'ignored');
+    const visibleRows =
+      filterKey === 'unmapped'
+        ? unmappedRows
+        : filterKey === 'mapped'
+          ? mappedRows
+          : filterKey === 'ignored'
+            ? ignoredRows
+            : diagAll;
+
+    bodyContent = `
+      <div class="summary-strip" style="margin-bottom:0;">
+        <div class="summary-tile">
+          <div class="label">엑셀 결제수단 총계</div>
+          <div class="val">${diagAll.length}종</div>
+          <div class="sub">지출 총 ${analysis.totalRows.toLocaleString()}건 분석</div>
+        </div>
+        <div class="summary-tile">
+          <div class="label">카드 매핑 완료</div>
+          <div class="val" style="color:var(--green);">${mappedRows.length}종</div>
+          <div class="sub">당월 ${formatWon(mappedRows.reduce((s, d) => s + d.currentMonthAmount, 0))}</div>
+        </div>
+        <div class="summary-tile">
+          <div class="label">미배정 · 점검 필요</div>
+          <div class="val" style="color:${unmappedRows.length > 0 ? 'var(--red)' : 'var(--green)'};">${unmappedRows.length}종</div>
+          <div class="sub">통장/머니 제외 ${ignoredRows.length}종</div>
+        </div>
+      </div>
+
+      <div class="chip-scroll" style="padding:2px 0;">
+        <button type="button" class="preset-btn ${filterKey === 'all' ? 'active' : ''}" data-action="set-diag-filter" data-filter="all">전체 (${diagAll.length})</button>
+        <button type="button" class="preset-btn ${filterKey === 'unmapped' ? 'active' : ''}" data-action="set-diag-filter" data-filter="unmapped">⚠️ 미배정 (${unmappedRows.length})</button>
+        <button type="button" class="preset-btn ${filterKey === 'mapped' ? 'active' : ''}" data-action="set-diag-filter" data-filter="mapped">✅ 매핑됨 (${mappedRows.length})</button>
+        <button type="button" class="preset-btn ${filterKey === 'ignored' ? 'active' : ''}" data-action="set-diag-filter" data-filter="ignored">⚪ 통장/제외 (${ignoredRows.length})</button>
+      </div>
+
+      <div style="overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:#fff;">
+        <table class="sangtech-table" style="font-size:0.75rem;">
+          <thead>
+            <tr>
+              <th>엑셀 원본 결제수단</th>
+              <th>매핑 상태 · 연결 카드</th>
+              <th style="text-align:right;">당월(${escapeHtml(analysis.monthKey.slice(5))}월)</th>
+              <th style="text-align:right;">전월(${escapeHtml(analysis.prevMonthKey.slice(5))}월)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              visibleRows.length === 0
+                ? `<tr><td colspan="4" style="text-align:center;padding:18px;color:var(--text-muted);">표시할 결제수단이 없습니다.</td></tr>`
+                : visibleRows
+                    .map((d) => {
+                      const cardNames = d.mappedCardIds
+                        .map((id) => cards.find((c) => c.id === id)?.name || id)
+                        .join(', ');
+                      let statusHtml = '';
+                      if (d.status === 'mapped') {
+                        statusHtml = `<span class="badge badge-green">✅ ${escapeHtml(cardNames)}</span>`;
+                      } else if (d.status === 'ignored') {
+                        statusHtml = `<span class="badge badge-gray">⚪ 계좌/머니 제외</span>`;
+                      } else if (d.status === 'mixed') {
+                        statusHtml = `<div><span class="badge badge-amber">⚡ 부분배정 (미배정 ${d.unassignedCount}건)</span><div style="font-size:0.68rem;color:var(--text-muted);margin-top:2px;">${escapeHtml(cardNames)}</div></div>`;
+                      } else {
+                        statusHtml = `<select class="form-select" style="font-size:0.72rem;padding:3px 5px;max-width:170px;" data-action="map-method" data-method="${escapeHtml(d.method)}">
+                          <option value="">⚠️ 미배정 (카드 선택)</option>
+                          <option value="__ignore__">🚫 계좌/머니 제외</option>
+                          ${cards.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('')}
+                        </select>`;
+                      }
+                      return `
+                        <tr>
+                          <td>
+                            <strong>${escapeHtml(d.method)}</strong>
+                            ${d.sampleMerchants.length ? `<div style="font-size:0.67rem;color:var(--text-muted);">${escapeHtml(d.sampleMerchants.join(', '))}</div>` : ''}
+                          </td>
+                          <td>${statusHtml}</td>
+                          <td style="text-align:right;white-space:nowrap;">
+                            <strong>${formatWon(d.currentMonthAmount)}</strong>
+                            <div style="font-size:0.67rem;color:var(--text-muted);">${d.currentCount}건</div>
+                          </td>
+                          <td style="text-align:right;white-space:nowrap;">
+                            ${formatWon(d.prevMonthAmount)}
+                            <div style="font-size:0.67rem;color:var(--text-muted);">${d.prevCount}건</div>
+                          </td>
+                        </tr>`;
+                    })
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
+      <div style="font-size:0.72rem;color:var(--text-muted);">
+        💡 특정 카드의 금액·횟수가 실제 카드사 앱과 다를 때, 위 표에서 <strong>원본 결제수단명</strong>과 <strong>당월 건수·합계</strong>를 대조하면 누락 원인을 바로 찾을 수 있습니다.
+      </div>
+    `;
   } else if (tab === 'cloud') {
     bodyContent = `
       <div style="font-size:0.79rem;color:var(--text-sub);background:var(--green-bg);border:1px solid var(--green-border);padding:10px 12px;border-radius:10px;">
@@ -1211,6 +1317,7 @@ function renderSyncModalHtml(cards, analysis) {
           <div class="tab-bar">
             <button type="button" class="tab-btn ${tab === 'upload' ? 'active' : ''}" data-action="set-sync-tab" data-tab="upload">① 엑셀업로드</button>
             <button type="button" class="tab-btn ${tab === 'mapping' ? 'active' : ''}" data-action="set-sync-tab" data-tab="mapping">간편결제매핑</button>
+            <button type="button" class="tab-btn ${tab === 'diagnostics' ? 'active' : ''}" data-action="set-sync-tab" data-tab="diagnostics">📋 파싱진단</button>
             <button type="button" class="tab-btn ${tab === 'cloud' ? 'active' : ''}" data-action="set-sync-tab" data-tab="cloud">② Gmail(B)</button>
             <button type="button" class="tab-btn ${tab === 'push' ? 'active' : ''}" data-action="set-sync-tab" data-tab="push">③ 실시간푸시</button>
           </div>
@@ -1681,6 +1788,11 @@ function renderApp() {
     (t) => !t.resolvedCardId && (t.date || '').startsWith(analysis.monthKey)
   );
   const unassignedSpSum = unassignedSpCurMonth.reduce((acc, t) => acc + t.spend, 0);
+  const unmappedNonSpCurMonth = (analysis.unmappedMethods || []).filter(
+    (u) => !u.method.includes('간편결제') && u.currentMonthAmount !== 0
+  );
+  const unmappedNonSpSum = unmappedNonSpCurMonth.reduce((acc, u) => acc + u.currentMonthAmount, 0);
+  const hasUnassignedBanner = unassignedSpCurMonth.length > 0 || unmappedNonSpCurMonth.length > 0;
 
   const { monthKey, dateKey } = getDateKeys(new Date());
 
@@ -1818,10 +1930,18 @@ function renderApp() {
       </section>
 
       ${
-        unassignedSpCurMonth.length > 0
+        hasUnassignedBanner
           ? `<div style="margin-bottom:10px;padding:9px 12px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:0.77rem;color:#92400e;">
-              <span>⚠️ <strong>당월 미배정 간편결제 ${unassignedSpCurMonth.length}건 (${formatWon(unassignedSpSum)})</strong> — 뱅크샐러드가 네이버페이·카카오페이·토스 간편결제의 실제 카드를 가려 일부 카드 금액·횟수와 차이가 날 수 있습니다.</span>
-              <button type="button" class="btn btn-sm" style="background:#fff;border-color:#f59e0b;color:#b45309;" data-action="open-sp-mapping">간편결제 카드 배정 →</button>
+              <span>⚠️ <strong>당월 미배정 내역 발견:</strong>
+                ${unassignedSpCurMonth.length > 0 ? ` 간편결제 ${unassignedSpCurMonth.length}건 (${formatWon(unassignedSpSum)})` : ''}
+                ${unassignedSpCurMonth.length > 0 && unmappedNonSpCurMonth.length > 0 ? ' · ' : ''}
+                ${unmappedNonSpCurMonth.length > 0 ? ` 미매핑 결제수단 ${unmappedNonSpCurMonth.length}종 (${unmappedNonSpCurMonth.map((u) => escapeHtml(u.method)).join(', ')} · ${formatWon(unmappedNonSpSum)})` : ''}
+                — 실제 카드를 연결하면 실적·횟수가 정확히 합산됩니다.
+              </span>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-sm" style="background:#fff;border-color:#f59e0b;color:#b45309;" data-action="open-sp-mapping">카드 배정 →</button>
+                <button type="button" class="btn btn-sm" style="background:#fff;border-color:#d97706;color:#92400e;" data-action="open-diagnostics">📋 파싱진단</button>
+              </div>
             </div>`
           : ''
       }
@@ -1829,6 +1949,7 @@ function renderApp() {
       <div class="list-toolbar">
         <span>${isSimActive ? `🎯 실시간 추천순 정렬됨 (${filtered.length}개 카드)` : `전체 ${filtered.length}개 카드`}</span>
         <div style="display:flex;gap:10px;">
+          <button type="button" class="text-link-btn" data-action="open-diagnostics" style="color:var(--primary);">📋 파싱진단</button>
           <button type="button" class="text-link-btn" data-action="reset-month-confirm" style="color:var(--text-sub);">월간 체크 초기화</button>
           <button type="button" class="text-link-btn" data-action="toggle-expand-all">
             ${allExpanded ? '모두 접기' : '모두 펼치기'}
@@ -2104,6 +2225,17 @@ document.addEventListener('click', async (e) => {
       uiState.activeModal = 'sync';
       uiState.syncTab = 'mapping';
       uiState.simplePayUnassignedOnly = true;
+      renderApp();
+      break;
+
+    case 'open-diagnostics':
+      uiState.activeModal = 'sync';
+      uiState.syncTab = 'diagnostics';
+      renderApp();
+      break;
+
+    case 'set-diag-filter':
+      uiState.diagFilter = target.dataset.filter || 'all';
       renderApp();
       break;
 

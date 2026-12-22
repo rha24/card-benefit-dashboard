@@ -39,8 +39,8 @@ const REAL_XLSX_PATH =
   );
 
 async function runVerification() {
-  console.log('1. 보유 카드 15종 & 구 삼성 SFC 4 V3 · 카카오뱅크 신한카드(짭모아) 검증...');
-  assert.equal(INITIAL_CARDS.length, 15);
+  console.log('1. 보유 카드 16종 & 구 삼성 SFC 4 V3 · 카카오뱅크 신한카드 · 스타벅스 신한카드 검증...');
+  assert.equal(INITIAL_CARDS.length, 16);
   const kbsh = INITIAL_CARDS.find((c) => c.id === 'kakaobank-shinhan');
   assert.ok(kbsh && kbsh.issuer === '신한카드', '카카오뱅크 신한카드(신한카드 발급)로 교체되어야 함');
   const sfc = INITIAL_CARDS.find((c) => c.id === 'samsung-sfc4-v3');
@@ -208,7 +208,21 @@ async function runVerification() {
   assert.equal(resetRes.resetFlags.resetMonthly, true);
   assert.equal(resetRes.resetFlags.resetYearly, true);
 
-  console.log('\n✅ 전체 7대 핵심 기능 자동 검증 테스트 100% 통과!');
+  console.log('8. 스타벅스 신한카드 · 갤러리아프렌즈 별칭 · 결제수단 파싱진단 검증...');
+  assert.equal(INITIAL_CARDS.length, 16, '보유 카드 16종 확인');
+  const sbuxSample = [
+    { date: '2026-12-10', time: '10:00', type: '지출', major: '카페', minor: '커피', merchant: '스타벅스 강남점', amount: -25000, method: '스타벅스' },
+    { date: '2026-12-11', time: '11:00', type: '지출', major: '식비', minor: '식당', merchant: '일반식당', amount: -65000, method: '스타벅스' },
+    { date: '2026-12-12', time: '12:00', type: '지출', major: '쇼핑', minor: '백화점', merchant: '갤러리아 광교', amount: -100000, method: '삼성프랜즈클럽(신용)' }
+  ];
+  const diagAnalysis = analyzeBanksaladTransactions(sbuxSample, INITIAL_CARDS, mockState);
+  assert.equal(diagAnalysis.summaryByCard['starbucks-shinhan'].currentRecognizedSpend, 90000, '스타벅스 결제수단이 스타벅스 신한카드로 자동 매핑');
+  assert.equal(diagAnalysis.summaryByCard['starbucks-shinhan'].autoBenefitUsage['sbux-store-star'], 10, '50만 구간 스타벅스 25,000원 -> 별 10개(1만원당 5개)');
+  assert.equal(diagAnalysis.summaryByCard['starbucks-shinhan'].autoBenefitUsage['sbux-general-star'], 2, '50만 구간 일반 65,000원 -> 별 2개(3만원당 1개)');
+  assert.equal(diagAnalysis.summaryByCard['galleria-friends'].currentRecognizedSpend, 100000, '삼성프랜즈클럽(신용) -> 갤러리아프렌즈 자동 매핑');
+  assert.ok(diagAnalysis.methodDiagnostics.length >= 2, '결제수단 파싱 진단 목록 생성 확인');
+
+  console.log('\n✅ 전체 8대 핵심 기능 자동 검증 테스트 100% 통과!');
 }
 
 runVerification().catch((err) => {

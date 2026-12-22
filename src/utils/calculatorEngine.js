@@ -359,6 +359,7 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
 
   const summaryByCard = {};
   const unmappedMethods = {};
+  const methodStats = {};
 
   for (const card of cards) {
     summaryByCard[card.id] = {
@@ -395,6 +396,40 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
     const yr = (row.date || '').slice(0, 4);
     const cardId = resolveCardIdForMethod(row.method, cards, customMethodMap, row, state);
     const txKey = makeTxKey(row);
+    const rawMethod = (row.method || '').trim() || '(결제수단 없음)';
+    const isIgnoredMethod = defaultIgnoredMethods.has(rawMethod) || customMethodMap[rawMethod] === '__ignore__';
+
+    if (!methodStats[rawMethod]) {
+      methodStats[rawMethod] = {
+        method: rawMethod,
+        totalCount: 0,
+        currentCount: 0,
+        prevCount: 0,
+        currentMonthAmount: 0,
+        prevMonthAmount: 0,
+        mappedCardIds: new Set(),
+        unassignedCount: 0,
+        isIgnored: isIgnoredMethod,
+        sampleMerchants: []
+      };
+    }
+    const ms = methodStats[rawMethod];
+    ms.totalCount += 1;
+    if (ym === monthKey) {
+      ms.currentCount += 1;
+      ms.currentMonthAmount += -amt;
+    } else if (ym === prevMonthKey) {
+      ms.prevCount += 1;
+      ms.prevMonthAmount += -amt;
+    }
+    if (cardId) {
+      ms.mappedCardIds.add(cardId);
+    } else if (!isIgnoredMethod) {
+      ms.unassignedCount += 1;
+    }
+    if (ms.sampleMerchants.length < 3 && row.merchant && !ms.sampleMerchants.includes(row.merchant)) {
+      ms.sampleMerchants.push(row.merchant);
+    }
 
     if ((row.method || '').includes('간편결제') && !defaultIgnoredMethods.has((row.method || '').trim())) {
       if (ym === monthKey || ym === prevMonthKey) {
@@ -509,6 +544,34 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
     kbshBucket.autoBenefitUsage['kbsh-count70'] = Math.min(70, validCount);
   }
 
+  // 스타벅스 신한카드: 당월 누적 스타벅스/일반 가맹점 이용액 기준 별 리워드 자동 산정
+  const sbuxBucket = summaryByCard['starbucks-shinhan'];
+  if (sbuxBucket) {
+    const sbuxState = state.cardStates?.['starbucks-shinhan'] || {};
+    const sbuxTier = typeof sbuxState.targetTier === 'number' ? sbuxState.targetTier : 500000;
+    let sbuxStoreSpend = 0;
+    let sbuxGeneralSpend = 0;
+    for (const tx of sbuxBucket.currentTxs) {
+      if (!tx.included) continue;
+      const mText = `${tx.merchant || ''} ${tx.minor || ''}`.toLowerCase();
+      if (mText.includes('스타벅스') || mText.includes('starbucks')) {
+        sbuxStoreSpend += tx.spend;
+      } else {
+        sbuxGeneralSpend += tx.spend;
+      }
+    }
+    if (sbuxTier >= 500000) {
+      sbuxBucket.autoBenefitUsage['sbux-store-star'] = Math.min(30, Math.max(0, Math.floor(sbuxStoreSpend / 10000) * 5));
+      sbuxBucket.autoBenefitUsage['sbux-general-star'] = Math.min(70, Math.max(0, Math.floor(sbuxGeneralSpend / 30000)));
+    } else if (sbuxTier >= 200000) {
+      sbuxBucket.autoBenefitUsage['sbux-store-star'] = Math.min(4, Math.max(0, Math.floor(sbuxStoreSpend / 10000)));
+      sbuxBucket.autoBenefitUsage['sbux-general-star'] = Math.min(4, Math.max(0, Math.floor(sbuxGeneralSpend / 50000)));
+    } else {
+      sbuxBucket.autoBenefitUsage['sbux-store-star'] = 0;
+      sbuxBucket.autoBenefitUsage['sbux-general-star'] = 0;
+    }
+  }
+
   // 한도 상한 클램핑
   for (const card of cards) {
     const bucket = summaryByCard[card.id];
@@ -527,6 +590,32 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
     }
   }
 
+  const methodDiagnostics = Object.values(methodStats)
+    .map((ms) => {
+      const mappedIds = Array.from(ms.mappedCardIds);
+      let status = 'unmapped';
+      if (ms.isIgnored) status = 'ignored';
+      else if (mappedIds.length > 0 && ms.unassignedCount === 0) status = 'mapped';
+      else if (mappedIds.length > 0 && ms.unassignedCount > 0) status = 'mixed';
+      return {
+        method: ms.method,
+        totalCount: ms.totalCount,
+        currentCount: ms.currentCount,
+        prevCount: ms.prevCount,
+        currentMonthAmount: ms.currentMonthAmount,
+        prevMonthAmount: ms.prevMonthAmount,
+        mappedCardIds: mappedIds,
+        unassignedCount: ms.unassignedCount,
+        status,
+        sampleMerchants: ms.sampleMerchants
+      };
+    })
+    .sort((a, b) => {
+      const order = { unmapped: 0, mixed: 1, mapped: 2, ignored: 3 };
+      if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status];
+      return Math.abs(b.currentMonthAmount) + Math.abs(b.prevMonthAmount) - (Math.abs(a.currentMonthAmount) + Math.abs(a.prevMonthAmount));
+    });
+
   return {
     monthKey,
     prevMonthKey,
@@ -535,6 +624,7 @@ export function analyzeBanksaladTransactions(rows, cards, state, refDate = null)
     realtimeMergedCount: extraPushRows.length,
     summaryByCard,
     simplePayTxs,
+    methodDiagnostics,
     unmappedMethods: Object.values(unmappedMethods).sort(
       (a, b) => b.currentMonthAmount + b.prevMonthAmount - (a.currentMonthAmount + a.prevMonthAmount)
     )

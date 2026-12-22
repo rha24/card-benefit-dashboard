@@ -1321,7 +1321,7 @@ export const INITIAL_CARDS = [
     expiryBadge: '',
     isCheckCard: false,
     isGulbi: false,
-    aliases: ['갤러리아프렌즈', '갤러리아 삼성프렌즈클럽', '갤러리아카드'],
+    aliases: ['갤러리아프렌즈', '갤러리아 삼성프렌즈클럽', '갤러리아카드', '삼성프랜즈클럽(신용)', '삼성프랜즈클럽', '갤러리아 삼성프랜즈클럽'],
     categories: ['no_tier', 'shopping'],
     tiers: [0],
     defaultTargetTier: 0,
@@ -1379,6 +1379,90 @@ export const INITIAL_CARDS = [
         limitByTier: { 0: 2 },
         keywords: ['갤러리아주차', '백화점주차'],
         calcRule: null
+      }
+    ]
+  },
+  {
+    id: 'starbucks-shinhan',
+    name: '스타벅스 신한카드',
+    issuer: '신한카드',
+    color: '#00704a',
+    statusBadge: '발급중 (유지)',
+    expiryBadge: '',
+    isCheckCard: false,
+    isGulbi: false,
+    aliases: ['스타벅스', '스타벅스 신한카드', '신한 스타벅스', '스타벅스신한카드', '스타벅스카드'],
+    categories: ['coffee_delivery', 'shopping'],
+    tiers: [0, 200000, 500000],
+    defaultTargetTier: 500000,
+    hasZeroTierBenefit: false,
+    summary: '전월 50만↑ 시 스타벅스 1만원당 별 5개(월 30개), 일반가맹점 3만원당 별 1개(월 70개), 구독 5천원↑ 건당 별 1개(월 9개) · 연회비 3만원',
+    giftCard: {
+      status: 'no',
+      badgeText: '상품권 실적 X',
+      spendRecognized: '제외 (상품권·기프트카드·선불전자지급수단 구매 및 충전금액 전월실적 제외)',
+      benefitEligible: '제외 (타사 상품권 및 스타벅스 매장 별 적립 시 스타벅스 선불카드 충전·버디패스·임대매장 제외)',
+      paperOnlineVsPrepaid: '상품권·선불충전 전월실적 X (스타벅스 앱 충전도 실적 제외 주의)',
+      monthlyLimitNote: '전월 20만~50만 구간(별 최대 8개) 대비 전월 50만↑ 구간(별 최대 109개) 효율 차이가 매우 큼',
+      countGiftCardInParser: false
+    },
+    traps: {
+      discountedSpendIncluded: true,
+      discountBadgeText: '✅ 별 적립건 실적포함',
+      discountedSpendNote: '스타벅스 매장/사이렌오더·일반 가맹점·구독 서비스에서 별 적립을 받은 정상 결제 건은 전월 실적에 포함됩니다.',
+      utilityTaxBadge: '⛔ 세금·관리비·무이자 제외',
+      utilityTaxDetail: '국세·지방세·4대보험·아파트관리비·도시가스/전기/수도·초중고/대학등록금·무이자할부·상품권/선불충전 실적 제외',
+      parserRules: {
+        excludeGiftCard: true,
+        excludeTaxUtility: true,
+        excludeAptFee: true,
+        excludeTransit: false,
+        excludeOverseas: false,
+        excludeDiscountedKeywords: []
+      }
+    },
+    cautions: [
+      '연회비 국내전용/Mastercard 30,000원 (가족카드 불가, 후불교통 기본 탑재)',
+      '전월 20만~50만 미만: 스타벅스 1만원당 별 1개(월 4개) + 일반 5만원당 별 1개(월 4개) / 구독 적립 미제공',
+      '전월 50만 이상: 스타벅스 1만원당 별 5개(월 30개, 6만원 한도) + 일반 3만원당 별 1개(월 70개) + 구독 5천원↑ 건당 별 1개(월 9개)',
+      '구독 서비스는 네이버페이·카카오페이 등 간편결제 PG 경유 시 누락될 수 있어 공식 앱/웹 카드 직접 정기결제 필수'
+    ],
+    benefits: [
+      {
+        id: 'sbux-store-star',
+        title: '스타벅스 매장·사이렌오더 별 적립 (월 4개 / 30개)',
+        desc: '전월 20만↑ 1만원당 별 1개(최대 4개) · 전월 50만↑ 1만원당 별 5개(최대 30개, 6만원 결제 시 풀적립)',
+        type: 'count',
+        period: 'monthly',
+        unit: '개',
+        minTier: 200000,
+        limitByTier: { 0: 0, 200000: 4, 500000: 30 },
+        keywords: ['스타벅스', '사이렌오더', '커피'],
+        calcRule: { type: 'percentByTier', rateByTier: { 200000: 0.045, 500000: 0.225 }, minPayment: 10000 }
+      },
+      {
+        id: 'sbux-sub-star',
+        title: '구독 서비스 5천원↑ 건당 별 1개 (월 최대 9개)',
+        desc: '전월 50만↑ 전용 · 버디패스·멜론·쿠팡와우·OTT 등 구독 가맹점 5천원 이상 직접 결제 시 건당 별 1개',
+        type: 'count',
+        period: 'monthly',
+        unit: '개',
+        minTier: 500000,
+        limitByTier: { 0: 0, 200000: 0, 500000: 9 },
+        keywords: ['버디패스', '멜론', '쿠팡와우', '넷플릭스', '유튜브', '티빙', '구독', 'OTT'],
+        calcRule: { type: 'fixed', amount: 450, minPayment: 5000 }
+      },
+      {
+        id: 'sbux-general-star',
+        title: '국내외 일반 가맹점 별 적립 (월 4개 / 70개)',
+        desc: '전월 20만↑ 5만원당 별 1개(최대 4개) · 전월 50만↑ 3만원당 별 1개(최대 70개)',
+        type: 'count',
+        period: 'monthly',
+        unit: '개',
+        minTier: 200000,
+        limitByTier: { 0: 0, 200000: 4, 500000: 70 },
+        keywords: ['전가맹점'],
+        calcRule: { type: 'percentByTier', rateByTier: { 200000: 0.009, 500000: 0.015 }, minPayment: 1000 }
       }
     ]
   }
